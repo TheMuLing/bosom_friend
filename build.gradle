@@ -178,3 +178,14 @@ tasks.register('probeChinese', JavaExec) {
     classpath = sourceSets.main.runtimeClasspath + probeStdlib
     mainClass = 'dev.bosomfriend.think.ChineseProbeKt'
 }
+
+// 离线探针：gradle probeInventory —— 背包算法（合并/满包剩余/查找）
+tasks.register('probeInventory', JavaExec) {
+    group = 'verification'
+    description = 'Verify FriendInventory add/merge/leftover/find behaviour'
+    def probeStdlib = configurations.detachedConfiguration(
+            dependencies.create('org.jetbrains.kotlin:kotlin-stdlib:1.8.10'))
+    probeStdlib.transitive = true
+    classpath = sourceSets.main.runtimeClasspath + probeStdlib
+    mainClass = 'dev.bosomfriend.act.InventoryProbeKt'
+}

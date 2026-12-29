@@ -67,8 +67,25 @@ object SnapshotBuilder {
         )
     }
 
-    private fun readInventory(self: FriendEntity): List<ItemSlot> = emptyList()
-    // TODO: 背包字段将在 act 层引入后接入；保持快照契约不变。
+    /**
+     * 读真实背包。旧版这里返回 emptyList()，导致模型根本不知道挚友有什么，
+     * 只能瞎猜装备——这是「模型说装备了但实际没有」的根源之一。
+     */
+    private fun readInventory(self: FriendEntity): List<ItemSlot> {
+        return self.inventory.snapshot().mapIndexedNotNull { index, stack ->
+            if (stack.isEmpty) return@mapIndexedNotNull null
+            val key = ForgeRegistries.ITEMS.getKey(stack.item)
+            ItemSlot(
+                slot = index,
+                itemId = key?.toString(),
+                count = stack.count,
+                damage = stack.damageValue,
+                maxDamage = stack.maxDamage,
+                displayName = stack.hoverName.string,
+                nbt = stack.tag?.toString()
+            )
+        }
+    }
 
     private fun readEffects(e: LivingEntity): List<EffectState> =
         e.activeEffects.map {

@@ -115,22 +115,79 @@ class CommandExecutor(private val self: FriendEntity) {
     // ------------------------------------------------------------------ 各命令
 
     private fun doMoveTo(c: Command): ToolResult {
-        val target = readVec3(c.params) ?: return ToolResult.err(c.callId, "missing_param", "param" to "x/y/z")
-        val distance = self.distanceToSqr(target.x, target.y, target.z)
-        Log.action("  move_to target=$target distanceSqr=${"%.2f".format(distance)}")
-        // 真正的寻路在 act/path 层接入后实现；这里先确认命令可达
-        return ToolResult.ok(c.callId, json("target", target.toString(), "distanceSqr", distance))
+        val target = readVec3(c.params)
+            ?: return ToolResult.err(c.callId, "missing_param", "param" to "x/y/z")
+        val distanceSqr = self.distanceToSqr(target.x, target.y, target.z)
+        val speed = c.params["speed"]?.asDoubleOrNull() ?: 1.0
+        Log.action(
+            "  move_to target=$target distance=${"%.2f".format(kotlin.math.sqrt(distanceSqr))} speed=$speed"
+        )
+
+        // 已经在目标附近就不用走，避免每 tick 重设路径
+        if (distanceSqr <= 4.0) {
+            self.navigation.stop()
+            Log.action("  move_to: already within 2 blocks")
+            return ToolResult.ok(c.callId, json("arrived", true))
+        }
+
+        // 走 Mob 原生 PathNavigation：这是原版寻路，不自造轮子
+        val accepted = self.navigation.moveTo(target.x, target.y, target.z, speed)
+        Log.action(
+            "  move_to: navigation accepted=$accepted pathNodes=" +
+                    (self.navigation.path?.nodeCount ?: 0)
+        )
+        return if (accepted) {
+            ToolResult.ok(
+                c.callId,
+                json("accepted", true, "nodes", (self.navigation.path?.nodeCount ?: 0))
+            )
+        } else {
+            // 找不到路径是**事实**，必须如实回灌，不能假装开始移动
+            ToolResult.err(
+                c.callId, "no_path",
+                "x" to target.x, "y" to target.y, "z" to target.z
+            )
+        }
     }
 
     private fun doAttack(c: Command): ToolResult {
         val query = c.params["query"]?.asStringOrNull()
             ?: c.params["target"]?.asStringOrNull()
-        Log.action("  attack query=${query ?: "-"}")
-        return if (query.isNullOrBlank()) {
-            ToolResult.err(c.callId, "missing_param", "param" to "query")
-        } else {
-            ToolResult.ok(c.callId, json("query", query))
+        val force = c.params["force"]?.asBooleanOrNull() ?: false
+        if (query.isNullOrBlank()) {
+            return ToolResult.err(c.callId, "missing_param", "param" to "query")
         }
+        Log.action("  attack query=$query force=$force")
+
+        val target = TargetResolver.resolve(self, query)
+        if (target == null) {
+            Log.action("  attack: no target matched '$query'")
+            return ToolResult.err(c.callId, "target_not_found", "query" to query)
+        }
+
+        // 友方保护：默认不攻击玩家；force 是模型显式决策时才允许
+        val isPlayer = target is net.minecraft.world.entity.player.Player
+        if (isPlayer && !force) {
+            Log.action("  attack: refused, target is player and force=false")
+            return ToolResult.err(
+                c.callId, "refused_friendly",
+                "target" to target.name.string, "reason" to "player_requires_force"
+            )
+        }
+
+        self.target = target
+        self.isAggressive = true
+        // 让导航跟上目标；真正的挥击由 act/CombatTask 在 tick 内按距离触发
+        self.navigation.moveTo(target, 1.0)
+        dev.bosomfriend.act.CombatTasks.engage(self, target, force)
+        Log.action(
+            "  attack: engaged ${target.name.string} type=" +
+                    (net.minecraftforge.registries.ForgeRegistries.ENTITY_TYPES.getKey(target.type))
+        )
+        return ToolResult.ok(
+            c.callId,
+            json("target", target.name.string, "force", force)
+        )
     }
 
     private fun doInteract(c: Command): ToolResult {
@@ -142,15 +199,112 @@ class CommandExecutor(private val self: FriendEntity) {
         val query = c.params["query"]?.asStringOrNull()
             ?: return ToolResult.err(c.callId, "missing_param", "param" to "query")
         Log.action("  use_item query=$query")
-        return ToolResult.ok(c.callId, json("query", query))
+
+        // 优先用手上已有的物品，其次从背包找
+        val mainHand = self.mainHandItem
+        val index = self.inventory.find(query)
+        val stack = when {
+            !mainHand.isEmpty && matches(mainHand, query) -> mainHand
+            index >= 0 -> self.inventory.get(index)
+            else -> null
+        }
+        if (stack == null) {
+            Log.action("  use_item: '$query' not held and not in inventory")
+            return ToolResult.err(c.callId, "item_not_available", "query" to query)
+        }
+
+        // 食物：走原版 finishUsingItem，饥饿/效果/容器返还都由原版处理
+        if (stack.isEdible) {
+            val before = stack.count
+            val result = stack.finishUsingItem(self.level, self)
+            // 吃完后同步回背包/手部，避免「只消耗不结算」
+            if (index >= 0) {
+                self.inventory.set(index, if (result.isEmpty) net.minecraft.world.item.ItemStack.EMPTY else result)
+            }
+            Log.action(
+                "  use_item: ate ${dev.bosomfriend.entity.FriendInventory.describe(stack)} " +
+                        "count $before -> ${result.count}"
+            )
+            return ToolResult.ok(
+                c.callId,
+                json("consumed", true, "remaining", result.count)
+            )
+        }
+
+        // 非食物（工具、武器等）：真正拿起来使用一次，走原版 startUsingItem
+        if (index >= 0) {
+            // 先把物品放到主手，确保渲染与后续使用一致
+            self.inventory.equipTo(self, net.minecraft.world.entity.EquipmentSlot.MAINHAND, index)
+        }
+        self.startUsingItem(net.minecraft.world.InteractionHand.MAIN_HAND)
+        Log.action("  use_item: started using ${dev.bosomfriend.entity.FriendInventory.describe(stack)}")
+        return ToolResult.ok(
+            c.callId,
+            json("using", true, "item", dev.bosomfriend.entity.FriendInventory.describe(stack))
+        )
+    }
+
+    private fun matches(stack: net.minecraft.world.item.ItemStack, query: String): Boolean {
+        val id = net.minecraftforge.registries.ForgeRegistries.ITEMS.getKey(stack.item)?.toString() ?: return false
+        return id.equals(query, ignoreCase = true) ||
+                id.substringAfter(':').equals(query, ignoreCase = true) ||
+                stack.hoverName.string.contains(query, ignoreCase = true)
     }
 
     private fun doEquip(c: Command): ToolResult {
-        val slot = c.params["slot"]?.asStringOrNull()
+        val slotName = c.params["slot"]?.asStringOrNull()
             ?: return ToolResult.err(c.callId, "missing_param", "param" to "slot")
         val query = c.params["query"]?.asStringOrNull()
-        Log.action("  equip slot=$slot query=${query ?: "-"}")
-        return ToolResult.ok(c.callId, json("slot", slot, "query", query ?: ""))
+            ?: return ToolResult.err(c.callId, "missing_param", "param" to "query")
+        Log.action("  equip slot=$slotName query=$query")
+
+        val slot = when (slotName.lowercase()) {
+            "mainhand" -> net.minecraft.world.entity.EquipmentSlot.MAINHAND
+            "offhand" -> net.minecraft.world.entity.EquipmentSlot.OFFHAND
+            "head" -> net.minecraft.world.entity.EquipmentSlot.HEAD
+            "chest" -> net.minecraft.world.entity.EquipmentSlot.CHEST
+            "legs" -> net.minecraft.world.entity.EquipmentSlot.LEGS
+            "feet" -> net.minecraft.world.entity.EquipmentSlot.FEET
+            else -> return ToolResult.err(
+                c.callId, "invalid_slot", "slot" to slotName
+            )
+        }
+
+        // 先找背包；找不到再允许「把身上别的槽挪过来」？——不，保持简单：只从背包装备。
+        val index = self.inventory.find(query)
+        if (index < 0) {
+            val held = self.getItemBySlot(slot)
+            Log.action(
+                "  equip: '$query' not in inventory (used=${self.inventory.usedSlots()}) " +
+                        "current=${dev.bosomfriend.entity.FriendInventory.describe(held)}"
+            )
+            return ToolResult.err(
+                c.callId, "item_not_in_inventory",
+                "query" to query, "usedSlots" to self.inventory.usedSlots()
+            )
+        }
+
+        val stack = self.inventory.get(index)
+        Log.action(
+            "  equip: found at slot $index -> ${dev.bosomfriend.entity.FriendInventory.describe(stack)}"
+        )
+        val leftover = self.inventory.equipTo(self, slot, index)
+        if (!leftover.isEmpty) {
+            // 换下的旧装备背包放不下 → 落地，不假称成功
+            self.spawnAtLocation(leftover)
+            Log.action("  equip: previous equipment dropped ${leftover.count}")
+        }
+        val nowHeld = self.getItemBySlot(slot)
+        Log.action(
+            "  equip: now in $slotName = ${dev.bosomfriend.entity.FriendInventory.describe(nowHeld)}"
+        )
+        return ToolResult.ok(
+            c.callId,
+            json(
+                "slot", slotName,
+                "equipped", dev.bosomfriend.entity.FriendInventory.describe(nowHeld)
+            )
+        )
     }
 
     private fun doStore(c: Command): ToolResult {
@@ -221,6 +375,12 @@ fun JsonElement.asStringOrNull(): String? = try {
 
 fun JsonElement.asDoubleOrNull(): Double? = try {
     if (isJsonPrimitive && asJsonPrimitive.isNumber) asDouble else null
+} catch (_: Exception) {
+    null
+}
+
+fun JsonElement.asBooleanOrNull(): Boolean? = try {
+    if (isJsonPrimitive && asJsonPrimitive.isBoolean) asBoolean else null
 } catch (_: Exception) {
     null
 }

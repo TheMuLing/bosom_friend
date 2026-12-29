@@ -45,6 +45,9 @@ class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob
     var lastSnapshot: WorldSnapshot? = null
         private set
 
+    /** 背包：36 格，独立于 Mob 原生装备槽。装备 = 把背包物品放到装备槽。 */
+    val inventory: FriendInventory = FriendInventory()
+
     private var ticksSinceSnapshot = 0
 
     /**
@@ -113,6 +116,9 @@ class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob
             executeDecision(next)
         }
 
+        // 3b. 反应层：战斗追击与挥击（LLM 只决定打谁，怎么打到由这里处理）
+        dev.bosomfriend.act.CombatTasks.tick(this, worldTick)
+
         // 4. 回执发送（台词在主线程发出，避免后台线程碰聊天组件）
         dev.bosomfriend.think.ChatService.currentFriendName = identityName
         (level as? ServerLevel)?.let {
@@ -155,12 +161,14 @@ class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob
         super.addAdditionalSaveData(tag)
         tag.putString("BFIdentityName", identityName)
         tag.putBoolean("BFIdentityResolved", identityResolved)
+        inventory.save(tag)
     }
 
     override fun readAdditionalSaveData(tag: CompoundTag) {
         super.readAdditionalSaveData(tag)
         if (tag.contains("BFIdentityName")) identityName = tag.getString("BFIdentityName")
         if (tag.contains("BFIdentityResolved")) identityResolved = tag.getBoolean("BFIdentityResolved")
+        inventory.load(tag)
         refreshDisplayName()
     }
 
