@@ -79,3 +79,14 @@ tasks.register('probeIdentity', JavaExec) {
     mainClass = 'dev.bosomfriend.tools.IdentityProbeKt'
     args = [layout.buildDirectory.dir('probe').get().asFile.absolutePath]
 }
+
+// 离线探针：gradle probeLlm —— 直接打网关验证 tool calling
+tasks.register('probeLlm', JavaExec) {
+    group = 'verification'
+    description = 'Call the LLM gateway with a tool schema and print structured tool_calls'
+    def probeStdlib = configurations.detachedConfiguration(
+            dependencies.create('org.jetbrains.kotlin:kotlin-stdlib:1.8.10'))
+    probeStdlib.transitive = true
+    classpath = sourceSets.main.runtimeClasspath + probeStdlib
+    mainClass = 'dev.bosomfriend.think.LlmProbeKt'
+}
