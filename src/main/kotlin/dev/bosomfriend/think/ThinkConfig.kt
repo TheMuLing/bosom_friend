@@ -34,7 +34,7 @@ object ThinkConfig {
             .define("apiKey", "")
         MODEL = BUILDER
             .comment("Model name to send to the gateway")
-            .define("model", "wps-comate/deepseek-v4.1-flash")
+            .define("model", "deveco/DeepSeek-V4.1-Flash-1214")
         MAX_TOKENS = BUILDER
             .comment("Max completion tokens per turn")
             .defineInRange("maxTokens", 1200, 64, 16384)

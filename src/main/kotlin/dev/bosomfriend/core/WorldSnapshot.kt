@@ -69,13 +69,37 @@ data class EntityState(
     val armorItems: Map<String, ItemSlot>,
     val flags: EntityFlags,
     /** 与查询者的直线距离，仅作为排序依据，不含判断。 */
-    val distance: Double = 0.0
+    val distance: Double = 0.0,
+    /** 注册名的可读名（中文/英文）。模型据此把常识和眼前实体对上号。 */
+    val names: Map<String, Any> = emptyMap()
 )
 
 data class BlockSample(
     val pos: Vec3,
     val blockId: String,
-    val stateProperties: Map<String, String>
+    val stateProperties: Map<String, String>,
+    /** 三档名字：中文名 / 英文名 / id。 */
+    val names: Map<String, Any> = emptyMap()
+)
+
+/**
+ * 远处实体摘要（超出详细感知半径、但在远距扫描范围内）。
+ *
+ * 为什么需要：有些模组实体会**主动拉开距离**。实测的例子是
+ * `the_slumbering_omen:thegodfromafar`：它的 tick 过程里每 300 tick 执行
+ * `execute at @p run tp @s ~ ~ ~40`，把自己送到玩家头顶 40 格。
+ * 只做 24 格详细扫描时，这类实体永远不会出现在快照里，
+ * 模型就会断言「附近没有东西」——那是假的「没有」。
+ *
+ * 这里只给最省的字段（类型、距离、方位），避免为远处的实体付完整状态成本。
+ */
+data class FarEntity(
+    val type: String,
+    val names: Map<String, Any>,
+    val distance: Double,
+    /** 方位描述，如 "above"、"east"、"above east"。 */
+    val direction: String,
+    val pos: Vec3
 )
 
 data class EnvironmentState(
@@ -124,7 +148,11 @@ data class WorldSnapshot(
     val nearby: List<EntityState>,
     val owner: EntityState?,
     val blocksAround: List<BlockSample>,
-    val environment: EnvironmentState
+    val environment: EnvironmentState,
+    /** 自上轮以来的事件（受击、死亡、掉落物、成就、公屏…）。原始事实，无解释。 */
+    val events: List<WorldEvent> = emptyList(),
+    /** 24~64 格的远处实体摘要。避免「模型断言附近没有」时漏掉主动拉开距离的实体。 */
+    val far: List<FarEntity> = emptyList()
 ) {
     /** 模型侧可读的紧凑 JSON，不含任何自然语言加工。 */
     fun toPromptJson(): JsonElement = WorldSnapshotJson.encode(this)

@@ -90,7 +90,15 @@ class LlmClient(
      * 用途：快照裁剪、历史拼装、Gson 序列化这些 CPU 工作不该在主线程做，
      * 但它们又必须在请求前完成。调用方在主线程只读世界，然后到这里做剩下的。
      */
-    fun askAsyncPrepare(work: () -> Unit) {
+    fun askAsyncPrepare(work: () -> Unit) = submitConversation(work)
+
+    /**
+     * 执行一次对话工作（CPU 预处理 + 网络请求）。
+     *
+     * 严格 FIFO：不同玩家、同一玩家的消息都按提交顺序执行。
+     * 网络层是单线程，一次只跑一个 HTTP 请求，天然满足「排队而不是丢弃」。
+     */
+    private fun submitConversation(work: () -> Unit) {
         executor.submit {
             try {
                 work()
@@ -100,7 +108,23 @@ class LlmClient(
         }
     }
 
-    /** 同步执行，只在独立线程里调用。 */
+    /** 首字节超时：实测最大 4.65s（34k 字符 prompt），取 4 倍余量覆盖排队。 */
+    private val firstByteTimeout: Duration = Duration.ofSeconds(20)
+
+    /** 空闲超时：两次数据之间没有新字节就判定连接已死。实测正常回合中途无停顿。 */
+    private val idleTimeout: Duration = Duration.ofSeconds(20)
+
+    /**
+     * 同步执行，只在独立线程里调用。
+     *
+     * **流式**：逐行读 SSE，`data: [DONE]` 结束。
+     * 用两个实测超时代替固定总时长：
+     * - 首字节超时：连接建立后多久没有任何 data 行；
+     * - 空闲超时：中途两次 data 之间最长允许的静默。
+     *
+     * 这样慢但持续的生成不会被误杀，而卡死的连接能在 20s 内被发现。
+     * 台词仍按「整条攒完再发」处理：流式只用于保活与超时判定。
+     */
     fun ask(req: Request): Reply? {
         val id = requestSeq.incrementAndGet()
         val messages = req.messages ?: JsonArray().apply {
@@ -112,6 +136,7 @@ class LlmClient(
             addProperty("model", model)
             addProperty("temperature", req.temperature)
             addProperty("max_tokens", req.maxTokens)
+            addProperty("stream", true)
             add("tools", req.tools)
             addProperty("tool_choice", req.toolChoice)
             add("messages", messages)
@@ -120,113 +145,74 @@ class LlmClient(
         Log.action(
             "[${req.tag}#$id] request url=$apiUrl model=$model msgs=${messages.size()} " +
                     "tools=${req.tools.size()} maxTokens=${req.maxTokens} temp=${req.temperature} " +
-                    "payloadChars=${payload.length}"
+                    "payloadChars=${payload.length} stream=true"
         )
-        // 提示词原文落 debug，便于复现「模型到底看到了什么」
         if (dev.bosomfriend.BosomFriend.DEBUG) {
             Log.debug("[${req.tag}#$id] messages=$messages")
         }
 
+        // 不设 HttpRequest.timeout：流式下它是总截止时间，会掐断慢但正常的生成。
+        // 超时由下面的首字节/空闲判定负责。
         val httpReq = HttpRequest.newBuilder(URI.create(apiUrl))
-            .timeout(Duration.ofSeconds(90))
-            // 必须显式声明 UTF-8：玩家中文 / 挚友保底名「弗兰德」都是非 ASCII，
-            // 省略 charset 时部分网关按 ISO-8859-1 解码，会把中文变成问号。
             .header("Content-Type", "application/json; charset=UTF-8")
-            .header("Accept", "application/json")
+            .header("Accept", "text/event-stream")
             .header("Authorization", "Bearer $apiKey")
-            .POST(
-                HttpRequest.BodyPublishers.ofByteArray(
-                    payload.toByteArray(Charsets.UTF_8)
-                )
-            )
+            .POST(HttpRequest.BodyPublishers.ofByteArray(payload.toByteArray(Charsets.UTF_8)))
             .build()
 
         val started = System.nanoTime()
         val resp = try {
-            http.send(httpReq, HttpResponse.BodyHandlers.ofString())
+            http.send(httpReq, HttpResponse.BodyHandlers.ofLines())
         } catch (t: Throwable) {
-            Log.action(
-                "[${req.tag}#$id] transport failed ${t.javaClass.simpleName}: ${t.message}"
-            )
+            Log.action("[${req.tag}#$id] transport failed ${t.javaClass.simpleName}: ${t.message}")
             return null
         }
-        val elapsedMs = (System.nanoTime() - started) / 1_000_000
-        val raw = resp.body() ?: ""
-        Log.action(
-            "[${req.tag}#$id] http ${resp.statusCode()} tookMs=$elapsedMs bodyChars=${raw.length}"
-        )
         if (resp.statusCode() != 200) {
-            Log.action("[${req.tag}#$id] http error body=${raw.take(600)}")
+            val text = runCatching { resp.body().use { it.limit(5).toList().joinToString(" ") } }
+                .getOrDefault("")
+            Log.action("[${req.tag}#$id] http ${resp.statusCode()} body=${text.take(600)}")
             return null
         }
 
-        val root = try {
-            JsonParser.parseString(raw).asJsonObject
+        val acc = StreamAccumulator(req.tag, id, firstByteTimeout, idleTimeout)
+        val lines = resp.body()
+        try {
+            lines.use { st ->
+                val it = st.iterator()
+                while (it.hasNext()) {
+                    val line = it.next()
+                    if (!acc.onLine(line, started)) break   // [DONE] 或超时
+                }
+            }
         } catch (t: Throwable) {
+            Log.action("[${req.tag}#$id] stream read failed ${t.javaClass.simpleName}: ${t.message}")
+        }
+
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        if (acc.timedOut) {
             Log.action(
-                "[${req.tag}#$id] body is not JSON (${t.javaClass.simpleName}): ${raw.take(400)}"
+                "[${req.tag}#$id] stream timeout reason=${acc.timeoutReason} " +
+                        "tookMs=$elapsedMs dataLines=${acc.dataLines} (turn will be retried by queue)"
             )
             return null
         }
-
-        val choices = root.getAsJsonArray("choices")
-        if (choices == null || choices.size() == 0) {
-            Log.action("[${req.tag}#$id] no choices: ${raw.take(400)}")
-            return null
-        }
-        val choice = choices[0].asJsonObject
-        val message = choice.getAsJsonObject("message")
-        if (message == null) {
-            Log.action("[${req.tag}#$id] choice has no message: ${choice.toString().take(400)}")
-            return null
-        }
-        val finishReason = choice.get("finish_reason")?.takeIf { !it.isJsonNull }?.asString
-
-        // 协议层 tool_calls：数组元素形如
-        // { "id": "chatcmpl-tool-...", "type": "function",
-        //   "function": { "name": "pickup", "arguments": "{\"value\":\"all\"}" } }
-        val calls = mutableListOf<ToolCall>()
-        val toolCalls = message.getAsJsonArray("tool_calls")
-        if (toolCalls != null) {
-            for (el in toolCalls) {
-                if (!el.isJsonObject) continue
-                val tc = el.asJsonObject
-                val fn = tc.getAsJsonObject("function") ?: continue
-                val name = fn.get("name")?.asString ?: continue
-                val callId = tc.get("id")?.asString ?: ""
-                val argsJson = fn.get("arguments")?.takeIf { !it.isJsonNull }?.asString ?: ""
-                val args = runCatching {
-                    JsonParser.parseString(argsJson).asJsonObject
-                }.getOrNull()
-                if (args == null) {
-                    // 关键：参数不是合法 JSON 也必须留痕，不能静默丢弃
-                    Log.action(
-                        "[${req.tag}#$id] tool_call args unparsable name=$name id=$callId " +
-                                "raw=${argsJson.take(300)}"
-                    )
-                    continue
-                }
-                val argsMap = mutableMapOf<String, JsonElement>()
-                for ((k, v) in args.entrySet()) argsMap[k] = v
-                calls.add(ToolCall(callId, name, argsMap))
-                Log.action("[${req.tag}#$id] tool_call id=$callId name=$name args=$args")
-            }
-        }
-
-        val content = if (message.has("content") && !message.get("content").isJsonNull) {
-            message.get("content").asString
-        } else null
-
-        val usage = root.getAsJsonObject("usage")
         Log.action(
-            "[${req.tag}#$id] reply finish=$finishReason contentChars=${content?.length ?: 0} " +
-                    "calls=${calls.size} usage=${usage ?: "-"}"
+            "[${req.tag}#$id] stream done tookMs=$elapsedMs dataLines=${acc.dataLines} " +
+                    "ttfbMs=${acc.ttfbMs} maxGapMs=${acc.maxGapMs} " +
+                    "contentChars=${acc.content.length} toolCalls=${acc.calls.size} " +
+                    "finish=${acc.finishReason}"
         )
-        if (content != null) {
-            Log.action("[${req.tag}#$id] content=$content")
+        if (!acc.rawMessage().has("content") && acc.calls.isEmpty()) {
+            Log.action("[${req.tag}#$id] stream produced no content and no tool_calls")
         }
-
-        return Reply(content, calls, finishReason, message, id, usage)
+        return Reply(
+            content = acc.content.toString().ifEmpty { null },
+            calls = acc.calls,
+            finishReason = acc.finishReason,
+            rawMessage = acc.rawMessage(),
+            requestId = id,
+            usage = acc.usage
+        )
     }
 
     fun message(role: String, text: String): JsonObject =

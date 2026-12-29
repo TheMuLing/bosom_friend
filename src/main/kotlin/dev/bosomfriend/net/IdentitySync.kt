@@ -22,6 +22,7 @@ object IdentitySync {
     private lateinit var channel: net.minecraftforge.network.simple.SimpleChannel
 
     fun register() {
+        if (::channel.isInitialized) return
         channel = NetworkRegistry.ChannelBuilder
             .named(ResourceLocation(BosomFriend.MOD_ID, "identity"))
             .networkProtocolVersion { PROTOCOL_VERSION }
@@ -41,7 +42,10 @@ object IdentitySync {
 
     /** 发给指定玩家（新登录或身份刚解析完）。 */
     fun sendTo(player: ServerPlayer, data: IdentitySavedData) {
-        if (!::channel.isInitialized) register()
+        if (!::channel.isInitialized) {
+            BosomFriend.LOGGER.warn("[bosom_friend] identity channel not initialized, skip sync")
+            return
+        }
         channel.send(
             PacketDistributor.PLAYER.with { player },
             IdentityPacket(data.name, data.skinUrl, data.fallback)

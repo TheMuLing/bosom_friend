@@ -5,6 +5,7 @@ import dev.bosomfriend.core.EffectState
 import dev.bosomfriend.core.EntityFlags
 import dev.bosomfriend.core.EntityState
 import dev.bosomfriend.core.EnvironmentState
+import dev.bosomfriend.core.FarEntity
 import dev.bosomfriend.core.ItemSlot
 import dev.bosomfriend.core.Vec3
 import dev.bosomfriend.core.StructureInfo
@@ -28,6 +29,19 @@ object SnapshotBuilder {
     private const val NEARBY_RADIUS = 24.0
     private const val BLOCK_RADIUS = 6
 
+    /**
+     * 远距扫描半径。必须大于 [NEARBY_RADIUS]，因为存在会主动拉开距离的实体
+     * （实测 `the_slumbering_omen:thegodfromafar` 每 15 秒把自己传送到玩家头顶 40 格）。
+     * 24 格扫描会漏掉它，模型就会断言「附近没有东西」。
+     */
+    private const val FAR_RADIUS = 64.0
+
+    /** 远处实体最多列出多少个（按距离取最近）。 */
+    private const val FAR_LIMIT = 8
+
+    /** 快照里保留的附近实体上限。超出时按距离截断，并在 DEBUG 下记录被丢弃的类型。 */
+    private const val NEARBY_LIMIT = 16
+
     /** 最近一次方块采样的产出条数（空气被跳过）。 */
     @Volatile
     var blockSampleCount: Int = 0
@@ -48,13 +62,98 @@ object SnapshotBuilder {
         val dim = level.dimension().location().toString()
         val selfState = readEntity(self, 0.0)
 
-        val nearby = level.getEntitiesOfClass(
-            LivingEntity::class.java,
-            self.boundingBox.inflate(NEARBY_RADIUS)
-        ) { it !== self }
-            .map { readEntity(it, it.distanceTo(self).toDouble()) }
+        // 感知层逐步留痕：先前模型说「看不到某只生物」时，
+        // 无法区分「不在半径」「被类型过滤」「被 take 截断」还是「读取时抛异常」。
+        // 这里把四个环节都记下来，不靠猜。
+        // 注意：查询范围用 FAR_RADIUS，再在下面按距离分成 near / far 两组。
+        val inRange = try {
+            level.getEntitiesOfClass(
+                LivingEntity::class.java,
+                self.boundingBox.inflate(FAR_RADIUS)
+            ) { it !== self }
+        } catch (t: Throwable) {
+            dev.bosomfriend.Log.action(
+                "snapshot: entity query failed ${t.javaClass.simpleName}: ${t.message}"
+            )
+            emptyList()
+        }
+
+        val allTypes = inRange.map { entityTypeId(it) }
+        val withDistance = inRange.mapNotNull { e ->
+            // 单只实体读取失败不能拖垮整次快照，但要留痕
+            runCatching { e to e.distanceTo(self).toDouble() }
+                .onFailure {
+                    dev.bosomfriend.Log.action(
+                        "snapshot: distance read failed for ${entityTypeId(e)}: " +
+                                "${it.javaClass.simpleName} ${it.message}"
+                    )
+                }
+                .getOrNull()
+        }
+
+        // near：详细状态（<= NEARBY_RADIUS）
+        val nearby = withDistance
+            .filter { it.second <= NEARBY_RADIUS }
+            .mapNotNull { (e, d) ->
+                runCatching { readEntity(e, d) }
+                    .onFailure {
+                        dev.bosomfriend.Log.action(
+                            "snapshot: readEntity failed for ${entityTypeId(e)}: " +
+                                    "${it.javaClass.simpleName} ${it.message}"
+                        )
+                    }
+                    .getOrNull()
+            }
             .sortedBy { it.distance }
-            .take(16)
+            .let { all ->
+                if (all.size > NEARBY_LIMIT) {
+                    val dropped = all.drop(NEARBY_LIMIT).map { it.type }
+                    dev.bosomfriend.Log.action(
+                        "snapshot: nearby truncated ${all.size} -> $NEARBY_LIMIT dropped=$dropped"
+                    )
+                }
+                all.take(NEARBY_LIMIT)
+            }
+
+        // far：只给类型/距离/方位（NEARBY_RADIUS < d <= FAR_RADIUS）
+        val far = withDistance
+            .filter { it.second > NEARBY_RADIUS }
+            .sortedBy { it.second }
+            .let { all ->
+                if (all.size > FAR_LIMIT) {
+                    dev.bosomfriend.Log.action(
+                        "snapshot: far truncated ${all.size} -> $FAR_LIMIT dropped=" +
+                                all.drop(FAR_LIMIT).map { entityTypeId(it.first) }
+                    )
+                }
+                all.take(FAR_LIMIT)
+            }
+            .map { (e, d) ->
+                val names = NameResolver.entityNames(e.type)
+                FarEntity(
+                    type = entityTypeId(e),
+                    names = names.asJson(),
+                    distance = d,
+                    direction = directionFrom(self, e),
+                    pos = Vec3(e.x, e.y, e.z)
+                )
+            }
+
+        // 每次构建都记一行摘要：半径内数量、已收录数量、全部实体类型。
+        // 这样「某只生物到底有没有进查询结果」可以直接从日志读出来。
+        dev.bosomfriend.Log.debug(
+            "snapshot: self=$dim " +
+                    "scanRadius=$FAR_RADIUS found=${inRange.size} " +
+                    "near=${nearby.size} far=${far.size} " +
+                    "types=" + if (allTypes.isEmpty()) "-" else allTypes.joinToString(",")
+        )
+        // 远距实体单独用 action 级别留痕：这正是排查「模型说附近没有」的现场证据。
+        if (far.isNotEmpty()) {
+            dev.bosomfriend.Log.action(
+                "snapshot: far entities " +
+                        far.joinToString(", ") { "${it.type}@${"%.1f".format(it.distance)}(${it.direction})" }
+            )
+        }
 
         val owner = self.level.players()
             .filter { !it.isSpectator }
@@ -71,6 +170,7 @@ object SnapshotBuilder {
             nearby = nearby,
             owner = owner,
             blocksAround = readBlocks(self),
+            far = far,
             environment = EnvironmentState(
                 dayTime = level.dayTime,
                 raining = level.isRaining,
@@ -80,8 +180,36 @@ object SnapshotBuilder {
                 keepInventory = level.gameRules.getBoolean(net.minecraft.world.level.GameRules.RULE_KEEPINVENTORY),
                 mobGriefing = level.gameRules.getBoolean(net.minecraft.world.level.GameRules.RULE_MOBGRIEFING),
                 structures = readStructures(self)
-            )
+            ),
+            // 事件是「发生过的事」，只在构造请求取一次并清空；
+            // 快照每 10 tick 也构建一次，但那时不消费事件（见 ChatService）。
+            events = emptyList()
         )
+    }
+
+    /**
+     * 给对话用的快照：在状态快照基础上附带并清空事件缓冲。
+     *
+     * 事件只应由「一轮对话」消费，所以单独一个入口，
+     * 避免每 10 tick 的常规快照把事件吃掉。
+     */
+    fun buildForTurn(self: FriendEntity): WorldSnapshot {
+        val base = build(self)
+        val events = dev.bosomfriend.core.EventBus.drain()
+        if (events.isNotEmpty()) {
+            dev.bosomfriend.Log.action(
+                "snapshot: attaching ${events.size} event(s): " +
+                        events.joinToString(",") { it.kind.name.lowercase() }
+            )
+        }
+        // 对话时把感知结果完整落一次：这是判断「模型为何看不到某物」的现场证据。
+        val types = base.nearby.map { it.type }
+        dev.bosomfriend.Log.action(
+            "snapshot[turn]: self=${base.dim} found=${base.nearby.size} " +
+                    "types=" + if (types.isEmpty()) "-" else types.joinToString(",") +
+                    " blocks=${base.blocksAround.size} structs=${base.environment.structures.size}"
+        )
+        return base.copy(events = events)
     }
 
     /**
@@ -230,12 +358,40 @@ object SnapshotBuilder {
                     }
             },
             flags = flags,
-            distance = distance
+            distance = distance,
+            names = NameResolver.entityNames(e.type).asJson()
         )
     }
 
     private fun entityTypeId(e: net.minecraft.world.entity.Entity): String =
         ForgeRegistries.ENTITY_TYPES.getKey(e.type)?.toString() ?: "unknown"
+
+    /**
+     * 方位描述。模型需要知道「在头顶上方」而不是只有一串坐标，
+     * 因为它的常识是"above"这种说法，不是 y 差值。
+     */
+    private fun directionFrom(self: FriendEntity, other: net.minecraft.world.entity.Entity): String {
+        val dx = other.x - self.x
+        val dy = other.y - self.y
+        val dz = other.z - self.z
+        val horizontal = kotlin.math.sqrt(dx * dx + dz * dz)
+
+        val vertical = when {
+            dy > 8 && horizontal < 8 -> "directly above"
+            dy < -8 && horizontal < 8 -> "directly below"
+            dy > 8 -> "above"
+            dy < -8 -> "below"
+            else -> ""
+        }
+        val compass = when {
+            horizontal < 0.5 -> ""
+            kotlin.math.abs(dx) > kotlin.math.abs(dz) -> if (dx > 0) "east" else "west"
+            else -> if (dz > 0) "south" else "north"
+        }
+        return listOf(vertical, compass).filter { it.isNotEmpty() }
+            .joinToString(" ")
+            .ifEmpty { "level" }
+    }
 
     private fun itemOrNull(stack: ItemStack, slot: EquipmentSlot): ItemSlot? {
         if (stack.isEmpty) return null
@@ -282,7 +438,8 @@ object SnapshotBuilder {
                         BlockSample(
                             pos = Vec3(pos.x.toDouble(), pos.y.toDouble(), pos.z.toDouble()),
                             blockId = key?.toString() ?: "unknown",
-                            stateProperties = emptyMap()
+                            stateProperties = emptyMap(),
+                            names = NameResolver.blockNames(state.block).asJson()
                         )
                     )
                 }

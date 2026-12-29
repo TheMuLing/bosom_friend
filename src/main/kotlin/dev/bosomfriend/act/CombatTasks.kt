@@ -19,15 +19,43 @@ import net.minecraft.world.entity.LivingEntity
  *
  * 因此模组武器（如砧板神剑）的特效由它们自己的代码触发，不需要本模组模仿。
  */
-object CombatTasks {
+public object CombatTasks {
 
     private data class Task(
         val targetUuid: java.util.UUID,
         val force: Boolean,
-        var lastSwingTick: Long = 0L
+        var lastSwingTick: Long = 0L,
+        /** 是否由受击自动触发（被动反击）。 */
+        val passive: Boolean = false
     )
 
     private val active = HashMap<java.util.UUID, Task>()
+
+    /**
+     * 被动反击：受击时立即把攻击者登记为目标。
+     *
+     * 这是**本能层**，不是策略：原始事实是「它刚才打了我」，
+     * 立刻回击不需要模型判断，也不该等一轮 LLM。
+     * 模型仍可通过 `attack` 覆盖目标，或 `idle` 主动放弃。
+     *
+     * 只在攻击者是活物、且不是自己时生效。
+     */
+    fun retaliate(self: FriendEntity, attacker: LivingEntity) {
+        if (attacker === self || !attacker.isAlive) return
+        val existing = active[self.uuid]
+        // 已有主动下达的攻击目标时不打断（模型的判断优先）
+        if (existing != null && !existing.passive) {
+            Log.action("combat: retaliate skipped, active explicit target")
+            return
+        }
+        active[self.uuid] = Task(attacker.uuid, force = true, passive = true)
+        self.target = attacker
+        self.isAggressive = true
+        Log.action(
+            "combat: retaliate against ${TargetResolver.describe(attacker)} " +
+                    "(passive, targetHp=${"%.1f".format(attacker.health)})"
+        )
+    }
 
     /** 由执行层调用：登记一个攻击意图。 */
     fun engage(self: FriendEntity, target: LivingEntity, force: Boolean) {
@@ -101,6 +129,26 @@ object CombatTasks {
             // 打不中也是事实（无敌、同队、保护插件等），必须留痕而不是假装命中
             Log.action("combat: doHurtTarget returned false (invulnerable / blocked)")
         }
+
+        // 回灌给模型：攻击是否真的造成伤害。
+        // 有些模组实体在 hurt() 里直接 return false（实测
+        // the_slumbering_omen:thegodfromafar 屏蔽玩家/箭/药水等来源），
+        // 之前 attack 工具无论命中与否都报成功，模型无法得知「打了但没用」。
+        dev.bosomfriend.core.EventBus.post(
+            dev.bosomfriend.core.WorldEvent(
+                dev.bosomfriend.core.WorldEvent.Kind.ATTACKED,
+                now,
+                linkedMapOf(
+                    "target" to target.name.string,
+                    "targetType" to (net.minecraftforge.registries.ForgeRegistries.ENTITY_TYPES
+                        .getKey(target.type)?.toString() ?: "unknown"),
+                    "dealt" to dealt.toString(),
+                    "distance" to "%.1f".format(distance),
+                    "targetHp" to "%.1f".format(target.health),
+                    "targetMaxHp" to "%.1f".format(target.maxHealth)
+                )
+            )
+        )
     }
 
     private const val ATTACK_COOLDOWN_TICKS = 20L

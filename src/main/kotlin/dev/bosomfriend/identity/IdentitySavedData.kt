@@ -46,7 +46,16 @@ class IdentitySavedData : SavedData() {
 
         @JvmStatic
         fun get(server: MinecraftServer): IdentitySavedData {
-            return server.overworld().dataStorage.computeIfAbsent(
+            // ServerAboutToStartEvent 时主世界尚未加载，overworld() 会返回 null。
+            // 用 allLevels 里第一个可用的 ServerLevel 兜底，或直接判空。
+            val overworld = server.overworld()
+            if (overworld == null) {
+                // 世界还没加载完：返回一个临时的空对象，不持久化。
+                // 真正的解析在 ServerStartedEvent 或玩家进入时再触发。
+                BosomFriend.LOGGER.info("[bosom_friend] overworld not ready, deferring identity resolve")
+                return IdentitySavedData()
+            }
+            return overworld.dataStorage.computeIfAbsent(
                 { tag ->
                     IdentitySavedData().also { it.loadFrom(tag) }
                 },

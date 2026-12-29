@@ -3,13 +3,14 @@ package dev.bosomfriend.core
 import java.util.ArrayDeque
 
 /**
- * 决策队列：后台线程投递，主线程每 tick 取一条。
+ * 后台决策在主线程的有界交付队列。
  *
- * 过期规则：`worldTick - baseTick > maxAgeTicks` 的决策作废，
- * 通过 [onRejected] 回灌 `stale_decision`，不执行。
+ * 过期由生产方在**收到 LLM 回复时**判断，不能在这里再次用
+ * 「请求发出的 baseTick」拒绝：同一次 LLM 往返必然跨过几十 tick，
+ * 在这里按同一个 baseTick 检查等于丢掉几乎全部回复。
+ * 实体 tick 随后消费交付的当前决策；世界修改型命令另有世界版本保护。
  */
 class CommandQueue(
-    private val maxAgeTicks: Long = 40L,
     private val capacity: Int = 8,
     private val onRejected: (Decision, String) -> Unit = { _, _ -> }
 ) {
@@ -36,11 +37,11 @@ class CommandQueue(
     fun poll(currentTick: Long): Decision? {
         while (true) {
             val next = synchronized(lock) { pending.pollFirst() } ?: return null
-            if (currentTick - next.baseTick <= maxAgeTicks) {
+            if (!next.isRemoved) {
                 lastAcceptedTick = currentTick
                 return next
             }
-            onRejected(next, "stale_decision")
+            onRejected(next, "entity_removed")
         }
     }
 

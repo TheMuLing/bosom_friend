@@ -37,6 +37,8 @@ class CommandExecutor(private val self: FriendEntity) {
         "travel" to CommandKind.PATH,
         "say" to CommandKind.SPEAK,
         "reply" to CommandKind.SPEAK,
+        "pickup" to CommandKind.PICKUP,
+        "pick_up" to CommandKind.PICKUP,
         "idle" to CommandKind.IDLE
     )
 
@@ -58,13 +60,20 @@ class CommandExecutor(private val self: FriendEntity) {
             val params = if (call.name == "say" || call.name == "reply") {
                 call.arguments + ("__tool" to com.google.gson.JsonPrimitive(call.name))
             } else call.arguments
+            // 交付期间不因 baseTick 过期；世界动作在 execute 时读当前位置/目标，
+            // 再由导航/目标有效性判定。speak 是收到回复后的表达，不应因延迟静默丢失。
+            val expiresAtTick = if (kind == CommandKind.SPEAK) {
+                Long.MAX_VALUE
+            } else {
+                TickClock.now + 20
+            }
             val cmd = Command(
                 decisionId = decision.decisionId,
                 callId = call.id,
-                baseTick = decision.baseTick,
+                baseTick = TickClock.now,
                 kind = kind,
                 params = params,
-                expiresAtTick = decision.baseTick + 40
+                expiresAtTick = expiresAtTick
             )
             out.add(cmd)
             Log.action("  command kind=$kind callId=${call.id} params=${call.arguments}")
@@ -98,6 +107,7 @@ class CommandExecutor(private val self: FriendEntity) {
                 CommandKind.MINE -> doMine(command)
                 CommandKind.PATH -> doPath(command)
                 CommandKind.SPEAK -> doSpeak(command)
+                CommandKind.PICKUP -> doPickup(command)
                 CommandKind.IDLE -> doIdle(command)
             }.also {
                 val elapsedMs = (System.nanoTime() - start) / 1_000_000
@@ -334,6 +344,95 @@ class CommandExecutor(private val self: FriendEntity) {
             ToolResult.ok(c.callId, json("text", text, "scope", tool))
         } else {
             ToolResult.err(c.callId, "no_recipient", "scope" to tool)
+        }
+    }
+
+    /**
+     * 拾取掉落物。
+     *
+     * 原版实体的拾取是实体自己 tick 里对 `ItemEntity` 做碰撞检测
+     * （`Mob.aiStep` → `pickUpItem`）。挚友在玩家附近时通常已能自动捡起，
+     * 但掉落物在远处或需要主动去拿时，模型得能表达这个意图。
+     *
+     * 这里做两件事：
+     * 1. 若附近有目标物品，走向它（交给原版寻路，靠近后由原版拾取逻辑完成）；
+     * 2. 若已在触及范围内，直接走原版 `take()`。
+     */
+    private fun doPickup(c: Command): ToolResult {
+        val level = self.level as? net.minecraft.server.level.ServerLevel
+            ?: return ToolResult.err(c.callId, "not_server_level")
+        val query = c.params["query"]?.asStringOrNull()
+
+        val radius = 16.0
+        val candidates = level.getEntitiesOfClass(
+            net.minecraft.world.entity.item.ItemEntity::class.java,
+            self.boundingBox.inflate(radius)
+        ).filter { it.isAlive && !it.item.isEmpty }
+            .filter { item ->
+                query.isNullOrBlank() || runCatching {
+                    val names = dev.bosomfriend.sense.NameResolver.itemNames(item.item)
+                    names.primary().contains(query, ignoreCase = true) ||
+                            names.id.contains(query, ignoreCase = true)
+                }.getOrDefault(false)
+            }
+            .sortedBy { it.distanceToSqr(self) }
+
+        if (candidates.isEmpty()) {
+            Log.action("  pickup: no matching item within $radius blocks (query=${query ?: "-"})")
+            return ToolResult.err(
+                c.callId, "no_item_found",
+                "query" to (query ?: "-"), "radius" to radius
+            )
+        }
+
+        val target = candidates.first()
+        val names = dev.bosomfriend.sense.NameResolver.itemNames(target.item)
+        val distance = kotlin.math.sqrt(target.distanceToSqr(self))
+        Log.action(
+            "  pickup: target=${names.primary()} (${names.id}) count=${target.item.count} " +
+                    "distance=${"%.1f".format(distance)}"
+        )
+
+        // 足够近：直接原版拾取
+        if (distance <= 1.5) {
+            val stack = target.item.copy()
+            val leftover = self.inventory.add(stack)
+            if (leftover.isEmpty) {
+                target.discard()
+                Log.action("  pickup: took ${names.primary()} x${stack.count} into inventory")
+                dev.bosomfriend.core.EventBus.post(
+                    dev.bosomfriend.core.WorldEvent(
+                        dev.bosomfriend.core.WorldEvent.Kind.ITEM_PICKED_UP,
+                        dev.bosomfriend.core.TickClock.now,
+                        linkedMapOf(
+                            "item" to names.primary(),
+                            "id" to names.id,
+                            "count" to stack.count.toString()
+                        )
+                    )
+                )
+                return ToolResult.ok(
+                    c.callId,
+                    json("item", names.primary(), "id", names.id, "count", stack.count)
+                )
+            }
+            Log.action("  pickup: inventory full, ${leftover.count} left on ground")
+            return ToolResult.err(
+                c.callId, "inventory_full",
+                "item" to names.primary(), "leftover" to leftover.count
+            )
+        }
+
+        // 还远：走过去，靠近后由原版拾取逻辑收尾
+        val accepted = self.navigation.moveTo(target, 1.0)
+        Log.action("  pickup: walking to item, navigation accepted=$accepted")
+        return if (accepted) {
+            ToolResult.ok(
+                c.callId,
+                json("walking", true, "item", names.primary(), "distance", "%.1f".format(distance))
+            )
+        } else {
+            ToolResult.err(c.callId, "no_path", "item" to names.primary())
         }
     }
 

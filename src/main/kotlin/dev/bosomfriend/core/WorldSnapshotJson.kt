@@ -18,9 +18,31 @@ internal object WorldSnapshotJson {
         root.add("effects", array(s.effects.map { effect(it) }))
         root.add("inventory", array(s.inventory.map { slot(it) }))
         root.add("nearby", array(s.nearby.map { entity(it) }))
+        // 远处实体：只有类型/距离/方位，避免为远景付完整状态成本
+        root.add("far", array(s.far.map { farEntity(it) }))
         root.add("blocks", array(s.blocksAround.map { block(it) }))
         root.add("environment", environment(s.environment))
+        // 事件：发生过的事（受击、死亡、掉落物、成就、公屏）。原始事实，无解释。
+        root.add("events", array(s.events.map { event(it) }))
         return root
+    }
+
+    private fun event(e: WorldEvent): JsonObject = JsonObject().apply {
+        addProperty("kind", e.kind.name.lowercase())
+        addProperty("tick", e.tick)
+        e.data.forEach { (k, v) -> addProperty(k, v) }
+    }
+
+    private fun farEntity(f: FarEntity): JsonObject = JsonObject().apply {
+        addProperty("type", f.type)
+        addProperty("distance", f.distance)
+        addProperty("direction", f.direction)
+        add("pos", vec(f.pos))
+        if (f.names.isNotEmpty()) {
+            add("names", JsonObject().apply {
+                f.names.forEach { (k, v) -> addProperty(k, v.toString()) }
+            })
+        }
     }
 
     private fun entity(e: EntityState): JsonObject {
@@ -41,6 +63,11 @@ internal object WorldSnapshotJson {
         e.armorItems.forEach { (k, v) -> armor.add(k, slot(v)) }
         o.add("armorItems", armor)
         o.add("flags", flags(e.flags))
+        if (e.names.isNotEmpty()) {
+            o.add("names", com.google.gson.JsonObject().apply {
+                e.names.forEach { (k, v) -> addProperty(k, v.toString()) }
+            })
+        }
         return o
     }
 
@@ -82,6 +109,11 @@ internal object WorldSnapshotJson {
         val props = JsonObject()
         b.stateProperties.forEach { (k, v) -> props.addProperty(k, v) }
         add("properties", props)
+        if (b.names.isNotEmpty()) {
+            add("names", JsonObject().apply {
+                b.names.forEach { (k, v) -> addProperty(k, v.toString()) }
+            })
+        }
     }
 
     private fun environment(e: EnvironmentState): JsonObject = JsonObject().apply {

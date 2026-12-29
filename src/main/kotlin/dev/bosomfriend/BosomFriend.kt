@@ -28,11 +28,21 @@ class BosomFriend {
         BosomFriendClient.registerClient(bus)
         // 自定义命令选择器 @friend —— 必须在命令树构建前注册
         dev.bosomfriend.command.FriendSelector.register()
+        // /w 目标参数的网络同步（否则服务端构造命令树时抛 Unrecognized argument type）
+        dev.bosomfriend.command.WhisperTargetArgumentInfo.register(bus)
+        // 网络通道必须在模组加载早期（注册期）创建，晚了会被 Forge 拒绝。
+        // 之前在玩家进入时才 register()，导致 Registration of impl channels is locked。
+        dev.bosomfriend.net.IdentitySync.register()
         // LLM 网关配置：config/bosom_friend-common.toml
         net.minecraftforge.fml.ModLoadingContext.get().registerConfig(
             net.minecraftforge.fml.config.ModConfig.Type.COMMON,
             dev.bosomfriend.think.ThinkConfig.SPEC
         )
+        // 显式触发事件服务的 init（KFF 的 object 不会自动加载）
+        SpawnService
+        ServerEvents
+        ChatEvents
+        PerceptionEvents
         LOGGER.info("[bosom_friend] think config registered")
     }
 

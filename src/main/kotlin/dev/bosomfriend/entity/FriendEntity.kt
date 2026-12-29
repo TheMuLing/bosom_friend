@@ -34,9 +34,8 @@ class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob
     /** 是否已经解析过身份：同一世界只解析一次。 */
     private var identityResolved: Boolean = false
 
-    /** 命令队列：决策超过 40 tick（2 秒）即过期。 */
+    /** 有界决策交付队列：已收到回复的决策交给主线程。 */
     val commandQueue: CommandQueue = CommandQueue(
-        maxAgeTicks = 40L,
         capacity = 8,
         onRejected = ::onDecisionRejected
     )
@@ -89,8 +88,17 @@ class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob
         val worldTick = TickClock.now
         val tickStartNs = System.nanoTime()
 
+        // 0. 移动动画：原版实体走路靠 limbSwing 递增 + yBodyRot 跟随速度方向，
+        //    只调 navigation 不改这些量，客户端就只会看到「平移」（无腿/手臂摆动）。
+        updateMovementAnimation()
+
         // 1. 接收后台 LLM 已完成的决策（线程安全队列），并交给主线程消费队列
-        val arrived = dev.bosomfriend.think.ChatService.drainDecisions(uuid.toString())
+        val arrived = try {
+            dev.bosomfriend.think.ChatService.drainDecisions(uuid.toString())
+        } catch (t: Throwable) {
+            dev.bosomfriend.Log.action("tick: drainDecisions failed ${t.javaClass.simpleName}: ${t.message}")
+            emptyList()
+        }
         if (arrived.isNotEmpty()) {
             dev.bosomfriend.Log.action("tick: drained ${arrived.size} decision(s) from think layer")
             for (d in arrived) commandQueue.offer(d)
@@ -107,7 +115,15 @@ class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob
                     dev.bosomfriend.Log.action("tick: whisper from offline player ${w.sender}, dropped")
                     continue
                 }
-                dev.bosomfriend.think.ChatService.onWhisper(this, player, w.text)
+                try {
+                    dev.bosomfriend.think.ChatService.onWhisper(this, player, w.text)
+                } catch (t: Throwable) {
+                    // LLM 调用失败（类加载异常、网络错误等）不应导致实体被移除。
+                    // 记录原因，让实体继续存活并响应其他命令。
+                    dev.bosomfriend.Log.action(
+                        "tick: whisper to LLM failed ${t.javaClass.simpleName}: ${t.message}"
+                    )
+                }
             }
         }
 
@@ -121,9 +137,13 @@ class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob
         dev.bosomfriend.act.CombatTasks.tick(this, worldTick)
 
         // 4. 回执发送（台词在主线程发出，避免后台线程碰聊天组件）
-        dev.bosomfriend.think.ChatService.currentFriendName = identityName
-        (level as? ServerLevel)?.let {
-            dev.bosomfriend.think.ChatService.deliverReplies(it)
+        try {
+            dev.bosomfriend.think.ChatService.currentFriendName = identityName
+            (level as? ServerLevel)?.let {
+                dev.bosomfriend.think.ChatService.deliverReplies(it)
+            }
+        } catch (t: Throwable) {
+            dev.bosomfriend.Log.action("tick: deliverReplies failed ${t.javaClass.simpleName}: ${t.message}")
         }
 
         // 5. 按间隔读世界，生成快照（没有语义加工）
@@ -160,6 +180,68 @@ class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob
         }
     }
 
+    /**
+     * 移动动画：让客户端看到「走路」而不是「平移」。
+     *
+     * 原版 `LivingEntity` 的行走动画依赖三个量，切到寻路后必须自己维护：
+     * - `walkAnimation`（limbSwing）：按水平位移量推进，驱动腿/手臂摆动幅度；
+     * - `yBodyRot`：身体朝向，应跟随移动方向而不是永远朝玩家；
+     * - `yHeadRot`：头部朝向，本类让头看向最近的玩家（与玩家对视）。
+     *
+     * 这些只在服务端主线程算，客户端渲染读同步下来的字段。
+     */
+    private var lastX: Double = 0.0
+    private var lastZ: Double = 0.0
+    private var lastYRot: Float = 0f
+
+    private fun updateMovementAnimation() {
+        // 1.19.2 的行走动画：animationSpeedOld 保存上一 tick 的速度，
+        // animationSpeed 是当前速度；模型用两者插值出腿/手臂摆动。
+        animationSpeedOld = animationSpeed
+
+        val dx = x - lastX
+        val dz = z - lastZ
+        val moved = kotlin.math.sqrt(dx * dx + dz * dz)
+        val current = moved.toFloat() * 4.0f   // 位移 → 步频，4.0 与原版 walk 量级一致
+        animationSpeed += (current - animationSpeed) * 0.4f
+        if (animationSpeed < 0.05f) animationSpeed = 0f
+        lastX = x
+        lastZ = z
+
+        // 有实际位移时，身体朝向转向移动方向；静止时保持当前朝向。
+        if (moved > 0.01) {
+            val targetYaw = (kotlin.math.atan2(dz, dx) * 180.0 / Math.PI - 90.0).toFloat()
+            yBodyRotO = yBodyRot
+            yBodyRot = smoothAngle(yBodyRot, targetYaw, 0.35f)
+            yRot = yBodyRot
+        } else {
+            yBodyRotO = yBodyRot
+        }
+        lastYRot = yRot
+
+        // 头部看向最近的可视玩家（对话时更自然）
+        yHeadRotO = yHeadRot
+        val nearest = level.players()
+            .filter { !it.isSpectator && !it.isInvisible }
+            .minByOrNull { it.distanceToSqr(this) }
+            ?.takeIf { it.distanceToSqr(this) <= 64.0 }
+        if (nearest != null) {
+            val headYaw = (kotlin.math.atan2(nearest.z - z, nearest.x - x) * 180.0 / Math.PI - 90.0).toFloat()
+            yHeadRot = smoothAngle(yHeadRot, headYaw, 0.45f)
+        } else {
+            yHeadRot = yBodyRot
+        }
+        // 攻击时挥手：原版 doHurtTarget 已调用 swing()，这里不重复触发。
+    }
+
+    /** 角度插值，处理 ±180 环绕。 */
+    private fun smoothAngle(current: Float, target: Float, factor: Float): Float {
+        var diff = target - current
+        while (diff > 180f) diff -= 360f
+        while (diff < -180f) diff += 360f
+        return current + diff * factor
+    }
+
     /** 最近一次 tick 耗时（纳秒），供性能排查。 */
     @Volatile
     var tickCostNs: Long = 0L
@@ -189,6 +271,11 @@ class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob
     }
 
     // ------------------------------------------------------------------ NBT
+
+    override fun die(source: net.minecraft.world.damagesource.DamageSource) {
+        dev.bosomfriend.Log.action("entity lifecycle: die called uuid=$uuid alive=$isAlive source=${source.msgId}")
+        super.die(source)
+    }
 
     override fun addAdditionalSaveData(tag: CompoundTag) {
         super.addAdditionalSaveData(tag)

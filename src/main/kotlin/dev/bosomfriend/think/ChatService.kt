@@ -100,23 +100,150 @@ object ChatService {
         text: String,
         private: Boolean
     ) {
+        val playerName = sender.gameProfile.name
+        // 不丢弃任何消息：同一玩家已有一轮在跑时，本条排进该玩家的队列，
+        // 等上一轮结束后按到达顺序继续（用户明确要求「攒起来」）。
+        val pending = queueFor(playerName)
+        if (pending.isNotEmpty() || inFlight.contains(playerName)) {
+            // 入队时就在主线程抓快照：排队轮次执行时在 LLM 线程，
+            // 那里不能读世界，早先版本因此只能给 "{}"，模型从第二句起完全失明。
+            val snapshotJson = runCatching {
+                val snap = dev.bosomfriend.sense.SnapshotBuilder.buildForTurn(friend)
+                val compact = compactSnapshot(snap)
+                Log.action("think: queued message snapshot captured (${compact.length} chars)")
+                compact
+            }.getOrElse {
+                Log.action("think: queued snapshot failed ${it.javaClass.simpleName}: ${it.message}")
+                null
+            }
+            pending.add(
+                QueuedMessage(
+                    text, private, friend.uuid.toString(), friend.identityName,
+                    snapshotJson, friend.identityName
+                )
+            )
+            Log.action(
+                "think: queued message from $playerName (queue=${pending.size + 1}) " +
+                        "waiting for previous turn"
+            )
+            return
+        }
+        runTurn(friend, sender, text, private)
+    }
+
+    /** 一次排队中的玩家消息。 */
+    private data class QueuedMessage(
+        val text: String,
+        val private: Boolean,
+        val friendUuid: String,
+        val friendName: String,
+        /** 入队时抓的快照（已裁剪）；null 表示抓取失败。 */
+        val snapshotJson: String? = null,
+        val nameAtQueue: String = friendName
+    )
+
+    private val playerQueues = ConcurrentHashMap<String, java.util.concurrent.ConcurrentLinkedQueue<QueuedMessage>>()
+
+    private fun queueFor(playerName: String) =
+        playerQueues.computeIfAbsent(playerName) { java.util.concurrent.ConcurrentLinkedQueue() }
+
+    /** 一轮结束后，接着处理该玩家排队的下一条。必须在 LLM 线程调用。 */
+    private fun drainNextQueued(playerName: String) {
+        val q = playerQueues[playerName] ?: return
+        val next = q.poll() ?: run {
+            playerQueues.remove(playerName, q)
+            return
+        }
+        val remaining = q.size
+        Log.action("think: dequeued message from $playerName (remaining=$remaining)")
+        // 这里没有 ServerPlayer 引用（LLM 线程不能碰世界对象），
+        // 只把文本重新投递成一轮「后台处理」；玩家名已在前面记录。
+        submitQueuedTurn(playerName, next)
+    }
+
+    /** 排队消息的后台执行：不读世界快照，只复用已有身份与历史。 */
+    private fun submitQueuedTurn(playerName: String, msg: QueuedMessage) {
+        val c = ensureClient() ?: run {
+            Log.action("think: queued turn dropped, no client")
+            return
+        }
+        val turn = turnSeq.incrementAndGet()
+        turnOwners[turn] = msg.friendUuid
+        lastTriggerPlayer[msg.friendUuid] = playerName
+        if (!inFlight.add(playerName)) {
+            Log.action("think#$turn: requeue, $playerName busy")
+            queueFor(playerName).add(msg)
+            return
+        }
+        val trigger = if (msg.private) {
+            "The player $playerName whispered to you privately: ${msg.text}"
+        } else {
+            "The player $playerName said in public chat: ${msg.text}"
+        }
+        val system = SystemPrompt.build(msg.friendName)
+        val tools = ToolSchemas.all()
+        val maxTokens = ThinkConfig.maxTokens()
+        val temperature = ThinkConfig.temperature()
+        Log.action("think#$turn: start queued player=$playerName private=${msg.private}")
+
+        c.askAsyncPrepare {
+            try {
+                val snap = msg.snapshotJson
+                if (snap == null) {
+                    Log.action("think#$turn: queued turn has no snapshot (capture failed at queue time)")
+                }
+                val user = SystemPrompt.userMessage(trigger, snap ?: "{}")
+                val messages = buildMessages(playerName, system, user)
+                val req = LlmClient.Request(
+                    system = system,
+                    user = user,
+                    tools = tools,
+                    messages = messages,
+                    maxTokens = maxTokens,
+                    temperature = temperature,
+                    tag = "think#$turn"
+                )
+                val reply = c.ask(req)
+                handleReply(reply, playerName, msg.friendUuid, msg.friendName, 0L, turn, user)
+            } catch (t: Throwable) {
+                Log.action("think#$turn: queued turn failed ${t.javaClass.simpleName}: ${t.message}")
+            } finally {
+                inFlight.remove(playerName)
+                drainNextQueued(playerName)
+            }
+        }
+    }
+
+    /** 真正执行一轮（主线程入口调用，且该玩家当前空闲）。 */
+    private fun runTurn(
+        friend: FriendEntity,
+        sender: ServerPlayer,
+        text: String,
+        private: Boolean
+    ) {
         val turn = turnSeq.incrementAndGet()
         val playerName = sender.gameProfile.name
+        turnOwners[turn] = friend.uuid.toString()
         // 记录触发者，reply 工具据此确定收件人
         lastTriggerPlayer[friend.uuid.toString()] = playerName
         val c = ensureClient()
         if (c == null) {
             Log.action("think#$turn: skipped, no client (offline mode)")
+            drainNextQueued(playerName)
             return
         }
         if (!inFlight.add(playerName)) {
-            Log.action("think#$turn: skip, previous turn for $playerName still running")
+            // 极小概率的竞态：重新排队而不是丢弃
+            queueFor(playerName).add(
+                QueuedMessage(text, private, friend.uuid.toString(), friend.identityName)
+            )
+            Log.action("think#$turn: race, requeued for $playerName")
             return
         }
 
         // 主线程读快照：这是**唯一**允许读世界对象的地方。
         // 序列化/压缩是 CPU 工作，挪到后台线程做，避免每轮对话都在主线程跑 Gson。
-        val snapshot = dev.bosomfriend.sense.SnapshotBuilder.build(friend)
+        val snapshot = dev.bosomfriend.sense.SnapshotBuilder.buildForTurn(friend)
         val baseTick = snapshot.worldTick
         val trigger = if (private) {
             "The player $playerName whispered to you privately: $text"
@@ -154,6 +281,8 @@ object ChatService {
                 handleReply(reply, playerName, friendUuid, friendName, baseTick, turn, user)
             } finally {
                 inFlight.remove(playerName)
+                // 本轮结束，接着处理该玩家排队的下一条（不丢消息）
+                drainNextQueued(playerName)
             }
         }
     }
@@ -169,7 +298,15 @@ object ChatService {
         userMessage: String
     ) {
         if (reply == null) {
-            Log.action("think#$turn: no reply (see request log for http/transport reason)")
+            Log.action("think#$turn: no reply from gateway (player=$playerName, see request log)")
+            return
+        }
+        if (cancelled.contains(turn)) {
+            reportDropped(
+                Decision("think-$turn", baseTick, reply.content, reply.calls, isRemoved = true),
+                "entity_removed",
+                playerName
+            )
             return
         }
         // 原始消息进历史（协议原生，不拼字符串伪造）
@@ -207,7 +344,39 @@ object ChatService {
         }
     }
 
-    /** 每个挚友实体一个待执行决策队列（后台写入，主线程取走）。 */
+    /** 实体已移除的轮次：后台收到回复时不再投递。 */
+    private val cancelled = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+
+    /** 实体被移除时由主线程调用，标记该实体在途轮次作废。 */
+    fun cancelTurnsFor(friendUuid: String) {
+        turnOwners.forEach { (turn, owner) ->
+            if (owner == friendUuid) cancelled.add(turn)
+        }
+    }
+
+    /** 轮次 → 实体 UUID，供实体移除时作废在途请求。 */
+    private val turnOwners = ConcurrentHashMap<Long, String>()
+
+    /** 后台上游已经产出回复，但不能交给实体消费时的记录与玩家反馈。 */
+    private fun reportDropped(decision: Decision, reason: String, playerName: String) {
+        Log.action(
+            "delivery dropped id=${decision.decisionId} player=$playerName reason=$reason " +
+                    "baseTick=${decision.baseTick} now=${TickClock.now} " +
+                    "delay=${TickClock.now - decision.baseTick} calls=${decision.calls.size}"
+        )
+        if (reason != "entity_removed") return
+        outstandingNotice.compute(playerName) { _, pending ->
+            if (pending == null) 1L else pending + 1L
+        }
+    }
+
+    /** 每位玩家的未送达次数，供实体 tick 用原版系统提示样式告知一次。 */
+    private val outstandingNotice = ConcurrentHashMap<String, Long>()
+
+    /** 主线程取走并清空未送达计数；返回是否需要提示玩家。 */
+    fun takeOutstandingNotice(playerName: String): Boolean =
+        outstandingNotice.remove(playerName) != null
+
     private val pendingDecisions =
         ConcurrentHashMap<String, java.util.concurrent.ConcurrentLinkedQueue<Decision>>()
 

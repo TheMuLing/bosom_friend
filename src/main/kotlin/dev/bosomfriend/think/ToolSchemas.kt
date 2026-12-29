@@ -24,6 +24,7 @@ object ToolSchemas {
         add(useItem())
         add(interact())
         add(mine())
+        add(pickup())
         add(idle())
     }
 
@@ -168,6 +169,17 @@ object ToolSchemas {
         required = emptyList()
     )
 
+    private fun pickup(): JsonObject = fn(
+        name = "pickup",
+        description = "Pick up a dropped item. Walks to it if needed, then takes it into the inventory. " +
+                "If the inventory is full the item stays on the ground and the result says so.",
+        properties = JsonObject().apply {
+            add("query", str("Item name or item id to pick up, e.g. 'bread', 'minecraft:iron_ingot'. " +
+                    "Optional: omit to pick up the nearest dropped item."))
+        },
+        required = emptyList()
+    )
+
     private fun idle(): JsonObject = fn(
         name = "idle",
         description = "Do nothing this turn. Use when no action is appropriate.",
@@ -177,6 +189,6 @@ object ToolSchemas {
 
     /** 工具名集合，供校验「模型用了执行层不认识的名字」时输出。 */
     val NAMES: Set<String> = setOf(
-        "say", "reply", "move_to", "attack", "equip", "use_item", "interact", "mine", "idle"
+        "say", "reply", "move_to", "attack", "equip", "use_item", "interact", "mine", "pickup", "idle"
     )
 }

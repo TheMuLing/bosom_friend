@@ -94,6 +94,28 @@ tasks.register('probeLlm', JavaExec) {
     mainClass = 'dev.bosomfriend.think.LlmProbeKt'
 }
 
+// 观测探针：gradle probeStream —— 测流式 SSE 的首字节/空闲/总耗时分布，用于定超时阈值
+tasks.register('probeStream', JavaExec) {
+    group = 'verification'
+    description = 'Measure streaming SSE timing distribution (ttfb, max gap between chunks, total)'
+    def probeStdlib = configurations.detachedConfiguration(
+            dependencies.create('org.jetbrains.kotlin:kotlin-stdlib:1.8.10'))
+    probeStdlib.transitive = true
+    classpath = sourceSets.main.runtimeClasspath + probeStdlib
+    mainClass = 'dev.bosomfriend.think.StreamProbe'
+}
+
+// 离线探针：gradle probePerception —— 事件通道、名字回退、pickup 映射
+tasks.register('probePerception', JavaExec) {
+    group = 'verification'
+    description = 'Verify event buffer, event JSON shape, pickup mapping, name fallback'
+    def probeStdlib = configurations.detachedConfiguration(
+            dependencies.create('org.jetbrains.kotlin:kotlin-stdlib:1.8.10'))
+    probeStdlib.transitive = true
+    classpath = sourceSets.main.runtimeClasspath + probeStdlib
+    mainClass = 'dev.bosomfriend.act.PerceptionProbe'
+}
+
 // 离线探针：gradle probeAct —— 决策展开与过期判定
 tasks.register('probeAct', JavaExec) {
     group = 'verification'

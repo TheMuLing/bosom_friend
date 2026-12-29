@@ -14,7 +14,9 @@ data class Decision(
     val decisionId: String,
     val baseTick: Long,
     val intent: String?,
-    val calls: List<ToolCall>
+    val calls: List<ToolCall>,
+    /** 请求对应实体是否已被移除。后台收到结果时不能把它当存活实体决策执行。 */
+    val isRemoved: Boolean = false
 )
 
 enum class CommandKind {
@@ -27,6 +29,7 @@ enum class CommandKind {
     MINE,
     PATH,
     SPEAK,
+    PICKUP,
     IDLE
 }
 

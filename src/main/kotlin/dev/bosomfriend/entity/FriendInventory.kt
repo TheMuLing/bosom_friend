@@ -187,7 +187,10 @@ class FriendInventory {
             if (slot !in 0 until SIZE) continue
             slots[slot] = ItemStack.of(itemTag)
         }
-        Log.action("inventory: loaded ${usedSlots()} slots")
+        // 只在真正读到物品时才记日志，避免「loaded 0 slots」在每次读档时刷屏
+        if (usedSlots() > 0) {
+            Log.action("inventory: loaded ${usedSlots()} slots")
+        }
     }
 
 }
