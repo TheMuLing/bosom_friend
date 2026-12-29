@@ -11,18 +11,19 @@ import org.slf4j.Logger
 /**
  * 挚友 · bosom_friend
  *
- * 阶段 1：实体注册 + 属性 + HDR 骨架。
+ * 阶段 2：实体注册 + 渲染层 + HDR 骨架。
  */
 @Mod(BosomFriend.MOD_ID)
 class BosomFriend {
 
     init {
-        LOGGER.info("[bosom_friend] loaded")
+        LOGGER.info("[bosom_friend] loaded (stage 2: entity + renderer)")
         val bus = FMLJavaModLoadingContext.get().modEventBus
         ModEntities.ENTITIES.register(bus)
         bus.addListener<EntityAttributeCreationEvent> { event ->
             event.put(ModEntities.FRIEND.get(), FriendEntity.createAttributes().build())
         }
+        BosomFriendClient.registerClient(bus)
     }
 
     companion object {
