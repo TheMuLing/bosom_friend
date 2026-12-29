@@ -38,7 +38,11 @@ class BosomFriend {
         const val MOD_ID = "bosom_friend"
         val LOGGER: Logger = LogUtils.getLogger()
 
-        /** 高频调试日志开关（快照采样、队列状态）。生产环境默认关。 */
-        const val DEBUG: Boolean = true
+        /**
+         * 高频调试日志开关（快照采样、队列状态）。
+         * **默认 false**：生产环境控制台不输出高频日志，避免 Log4j 同步 IO 阻塞。
+         * 需要排查时改为 true，或在 config 里设置（后续可做成配置项）。
+         */
+        const val DEBUG: Boolean = false
     }
 }

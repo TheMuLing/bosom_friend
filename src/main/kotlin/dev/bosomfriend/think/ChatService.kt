@@ -114,7 +114,8 @@ object ChatService {
             return
         }
 
-        // 主线程读快照：这是**唯一**允许读世界对象的地方
+        // 主线程读快照：这是**唯一**允许读世界对象的地方。
+        // 序列化/压缩是 CPU 工作，挪到后台线程做，避免每轮对话都在主线程跑 Gson。
         val snapshot = dev.bosomfriend.sense.SnapshotBuilder.build(friend)
         val baseTick = snapshot.worldTick
         val trigger = if (private) {
@@ -122,30 +123,33 @@ object ChatService {
         } else {
             "The player $playerName said in public chat: $text"
         }
-        Log.action(
-            "think#$turn: start player=$playerName private=$private baseTick=$baseTick " +
-                    "snapshotChars=${compactSnapshot(snapshot).length}"
-        )
-
         val system = SystemPrompt.build(friend.identityName)
-        val user = SystemPrompt.userMessage(trigger, compactSnapshot(snapshot))
-        val messages = buildMessages(playerName, system, user)
         val tools = ToolSchemas.all()
-
-        val req = LlmClient.Request(
-            system = system,
-            user = user,
-            tools = tools,
-            messages = messages,
-            maxTokens = ThinkConfig.maxTokens(),
-            temperature = ThinkConfig.temperature(),
-            tag = "think#$turn"
+        val friendUuid = friend.uuid.toString()
+        val friendName = friend.identityName
+        val maxTokens = ThinkConfig.maxTokens()
+        val temperature = ThinkConfig.temperature()
+        Log.action(
+            "think#$turn: start player=$playerName private=$private baseTick=$baseTick"
         )
 
         // 离开主线程：从这里开始不再接触任何 MC 对象
-        val friendUuid = friend.uuid.toString()
-        val friendName = friend.identityName
-        c.askAsync(req) { reply ->
+        c.askAsyncPrepare {
+            // 在 LLM 线程里做快照裁剪 + 历史拼装（纯数据结构操作，无线程安全问题）
+            val compact = compactSnapshot(snapshot)
+            val user = SystemPrompt.userMessage(trigger, compact)
+            val messages = buildMessages(playerName, system, user)
+            Log.action("think#$turn: snapshotChars=${compact.length}")
+            val req = LlmClient.Request(
+                system = system,
+                user = user,
+                tools = tools,
+                messages = messages,
+                maxTokens = maxTokens,
+                temperature = temperature,
+                tag = "think#$turn"
+            )
+            val reply = c.ask(req)
             try {
                 handleReply(reply, playerName, friendUuid, friendName, baseTick, turn, user)
             } finally {
@@ -234,9 +238,17 @@ object ChatService {
 
     /** 主线程把回执发给玩家。玩家离线则丢弃并留痕。 */
     fun deliverReplies(level: ServerLevel) {
+        // 空队列直接返回：这是每 tick 调用，绝大多数 tick 没有回执要发
         if (outbox.isEmpty()) return
+        // 有回执才遍历；遍历时先移除已空的队列，避免长期累积空桶
         val server = level.server
-        for ((playerName, q) in outbox) {
+        val iterator = outbox.entries.iterator()
+        while (iterator.hasNext()) {
+            val (playerName, q) = iterator.next()
+            if (q.isEmpty()) {
+                iterator.remove()
+                continue
+            }
             val player = server.playerList.getPlayerByName(playerName)
             while (true) {
                 val r = q.poll() ?: break
@@ -253,6 +265,7 @@ object ChatService {
                 )
                 Log.action("think#${r.turnId}: reply delivered to $playerName")
             }
+            if (q.isEmpty()) iterator.remove()
         }
     }
 

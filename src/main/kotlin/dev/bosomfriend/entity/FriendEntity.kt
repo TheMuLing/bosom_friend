@@ -87,6 +87,7 @@ class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob
 
         // 全局时钟由 ServerEvents 在 ServerTickEvent 推进，实体不重复自增
         val worldTick = TickClock.now
+        val tickStartNs = System.nanoTime()
 
         // 1. 接收后台 LLM 已完成的决策（线程安全队列），并交给主线程消费队列
         val arrived = dev.bosomfriend.think.ChatService.drainDecisions(uuid.toString())
@@ -128,14 +129,34 @@ class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob
         // 5. 按间隔读世界，生成快照（没有语义加工）
         if (++ticksSinceSnapshot >= SNAPSHOT_INTERVAL) {
             ticksSinceSnapshot = 0
+            val snapStartNs = System.nanoTime()
             lastSnapshot = SnapshotBuilder.build(this)
+            snapshotCostNs = System.nanoTime() - snapStartNs
             dev.bosomfriend.Log.debug(
                 "snapshot tick=$worldTick nearby=${lastSnapshot?.nearby?.size ?: 0} " +
                         "blocks=${lastSnapshot?.blocksAround?.size ?: 0} " +
-                        "owner=${lastSnapshot?.owner?.name ?: "-"}"
+                        "costUs=${snapshotCostNs / 1000}"
+            )
+        }
+
+        // 6. 性能自检：记录本 tick 总耗时，供游戏内排查
+        tickCostNs = System.nanoTime() - tickStartNs
+        if (tickCostNs > 2_000_000L) { // >2ms 就值得留痕
+            dev.bosomfriend.Log.action(
+                "perf: tick cost ${tickCostNs / 1000}us (snapshot ${snapshotCostNs / 1000}us)"
             )
         }
     }
+
+    /** 最近一次 tick 耗时（纳秒），供性能排查。 */
+    @Volatile
+    var tickCostNs: Long = 0L
+        private set
+
+    /** 最近一次快照构建耗时（纳秒）。 */
+    @Volatile
+    var snapshotCostNs: Long = 0L
+        private set
 
     private fun executeDecision(decision: Decision) {
         dev.bosomfriend.Log.action(

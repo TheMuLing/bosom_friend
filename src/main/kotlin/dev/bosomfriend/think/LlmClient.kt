@@ -84,6 +84,22 @@ class LlmClient(
         }
     }
 
+    /**
+     * 把一段「准备工作 + 请求 + 处理」整体放到 LLM 线程执行。
+     *
+     * 用途：快照裁剪、历史拼装、Gson 序列化这些 CPU 工作不该在主线程做，
+     * 但它们又必须在请求前完成。调用方在主线程只读世界，然后到这里做剩下的。
+     */
+    fun askAsyncPrepare(work: () -> Unit) {
+        executor.submit {
+            try {
+                work()
+            } catch (t: Throwable) {
+                Log.action("[llm] async work failed ${t.javaClass.simpleName}: ${t.message}")
+            }
+        }
+    }
+
     /** 同步执行，只在独立线程里调用。 */
     fun ask(req: Request): Reply? {
         val id = requestSeq.incrementAndGet()

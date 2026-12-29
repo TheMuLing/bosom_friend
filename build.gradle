@@ -189,3 +189,14 @@ tasks.register('probeInventory', JavaExec) {
     classpath = sourceSets.main.runtimeClasspath + probeStdlib
     mainClass = 'dev.bosomfriend.act.InventoryProbeKt'
 }
+
+// 离线探针：gradle probePerf —— 热路径基线（日志/快照/背包）
+tasks.register('probePerf', JavaExec) {
+    group = 'verification'
+    description = 'Measure baseline cost of logging, snapshot building and inventory operations'
+    def probeStdlib = configurations.detachedConfiguration(
+            dependencies.create('org.jetbrains.kotlin:kotlin-stdlib:1.8.10'))
+    probeStdlib.transitive = true
+    classpath = sourceSets.main.runtimeClasspath + probeStdlib
+    mainClass = 'dev.bosomfriend.perf.PerfProbeKt'
+}

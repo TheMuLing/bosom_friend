@@ -15,7 +15,7 @@ import com.google.gson.JsonObject
 object ToolSchemas {
 
     /** 当前暴露给模型的全部工具。 */
-    fun all(): JsonArray = JsonArray().apply {
+    private val ALL: JsonArray = JsonArray().apply {
         add(say())
         add(reply())
         add(moveTo())
@@ -26,6 +26,12 @@ object ToolSchemas {
         add(mine())
         add(idle())
     }
+
+    /**
+     * 工具 schema 是静态的，**每轮请求都重建纯属浪费**（9 个 JsonObject 树）。
+     * 这里返回缓存实例；调用方只读、不会修改。
+     */
+    fun all(): JsonArray = ALL
 
     private fun fn(
         name: String,
