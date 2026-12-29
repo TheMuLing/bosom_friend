@@ -7,6 +7,7 @@ import dev.bosomfriend.core.EntityState
 import dev.bosomfriend.core.EnvironmentState
 import dev.bosomfriend.core.ItemSlot
 import dev.bosomfriend.core.Vec3
+import dev.bosomfriend.core.StructureInfo
 import dev.bosomfriend.core.WorldSnapshot
 import dev.bosomfriend.core.TickClock
 import dev.bosomfriend.entity.FriendEntity
@@ -26,6 +27,21 @@ object SnapshotBuilder {
 
     private const val NEARBY_RADIUS = 24.0
     private const val BLOCK_RADIUS = 6
+
+    /** 最近一次方块采样的产出条数（空气被跳过）。 */
+    @Volatile
+    var blockSampleCount: Int = 0
+        private set
+
+    /** 最近一次方块采样的读取次数（= 循环总格数）。 */
+    @Volatile
+    var blockReadCount: Int = 0
+        private set
+
+    /** 最近一次方块采样中，因区块未加载而跳过的 Section 数。 */
+    @Volatile
+    var blockSectionMissCount: Int = 0
+        private set
 
     fun build(self: FriendEntity): WorldSnapshot {
         val level = self.level
@@ -62,9 +78,91 @@ object SnapshotBuilder {
                 difficulty = level.difficulty.name,
                 dimension = dim,
                 keepInventory = level.gameRules.getBoolean(net.minecraft.world.level.GameRules.RULE_KEEPINVENTORY),
-                mobGriefing = level.gameRules.getBoolean(net.minecraft.world.level.GameRules.RULE_MOBGRIEFING)
+                mobGriefing = level.gameRules.getBoolean(net.minecraft.world.level.GameRules.RULE_MOBGRIEFING),
+                structures = readStructures(self)
             )
         )
+    }
+
+    /**
+     * 读**原版结构数据**，而不是根据方块形状猜。
+     *
+     * 旧问题：快照只给半径 6 格内的方块计数，模型看到干草块+木板就以为进了村庄。
+     * 村庄的真实边界由 `StructureManager` 的 `BoundingBox` 决定，必须读它。
+     *
+     * 实现要点（1.19.2）：
+     * - `ServerLevel.structureManager()` → `getAllStructuresAt(pos)`，
+     *   返回该点所在的全部结构及其 `StructureStart`；
+     * - `StructureTags.VILLAGE` 是原版标签，自动覆盖 plains/desert/savanna/snowy/taiga
+     *   全部村庄变体，也包含模组用同一标签注册的村庄；
+     * - `getBoundingBox()` 给的是结构真实范围，据此算「在里面 / 离边缘多远」。
+     *
+     * 成本：每个结构每 10 tick 一次哈希查找 + 一次包围盒计算，与原版 `/locate` 同源，
+     * 不遍历方块、不触发区块生成。
+     */
+    private fun readStructures(self: FriendEntity): List<StructureInfo> {
+        val level = self.level as? net.minecraft.server.level.ServerLevel ?: return emptyList()
+        val pos = self.blockPosition()
+        val manager = level.structureManager()
+
+        val atPos = try {
+            manager.getAllStructuresAt(pos)
+        } catch (t: Throwable) {
+            dev.bosomfriend.Log.action(
+                "snapshot: structure lookup failed ${t.javaClass.simpleName}: ${t.message}"
+            )
+            return emptyList()
+        }
+        if (atPos.isEmpty()) return emptyList()
+
+        val registry = level.registryAccess()
+            .registryOrThrow(net.minecraft.core.Registry.STRUCTURE_REGISTRY)
+
+        val out = ArrayList<StructureInfo>(atPos.size)
+        for (structure in atPos.keys) {
+            // getAllStructuresAt 只给结构引用，不给 StructureStart。
+            // 用 getStructureWithPieceAt 拿带包围盒的实例（它只返回「含 piece 的这个点」）。
+            val start = try {
+                manager.getStructureWithPieceAt(pos, structure)
+            } catch (t: Throwable) {
+                null
+            } ?: continue
+            if (!start.isValid) continue
+
+            val resourceKey = registry.getResourceKey(structure).orElse(null) ?: continue
+            val id = resourceKey.location().toString()
+            val holder = registry.getHolder(resourceKey).orElse(null) ?: continue
+            val isVillage = holder.`is`(net.minecraft.tags.StructureTags.VILLAGE)
+
+            val box = start.boundingBox
+            val inside = pos.x in box.minX()..box.maxX() &&
+                    pos.y in box.minY()..box.maxY() &&
+                    pos.z in box.minZ()..box.maxZ()
+            val edgeDistance = if (inside) {
+                minOf(
+                    pos.x - box.minX(), box.maxX() - pos.x,
+                    pos.z - box.minZ(), box.maxZ() - pos.z,
+                    pos.y - box.minY(), box.maxY() - pos.y
+                )
+            } else {
+                val dx = maxOf(box.minX() - pos.x, 0, pos.x - box.maxX())
+                val dy = maxOf(box.minY() - pos.y, 0, pos.y - box.maxY())
+                val dz = maxOf(box.minZ() - pos.z, 0, pos.z - box.maxZ())
+                maxOf(dx, dy, dz)
+            }
+            out.add(
+                StructureInfo(
+                    id = id,
+                    isVillage = isVillage,
+                    minX = box.minX(), minY = box.minY(), minZ = box.minZ(),
+                    maxX = box.maxX(), maxY = box.maxY(), maxZ = box.maxZ(),
+                    inside = inside,
+                    distanceToEdge = edgeDistance
+                )
+            )
+        }
+        out.sortByDescending { if (it.inside) Int.MAX_VALUE - it.distanceToEdge else -it.distanceToEdge }
+        return out
     }
 
     /**
@@ -157,10 +255,26 @@ object SnapshotBuilder {
         val level = self.level
         val center = self.blockPosition()
         val out = mutableListOf<BlockSample>()
+        // 插桩：这一层是主线程热路径，代价必须可测（见 perf/PerfProbe 的方块采样基准）
+        blockSampleCount = 0
+        var reads = 0
+        var sectionMisses = 0
+        var lastSection: Long = Long.MIN_VALUE
+        var lastSectionValid = false
         for (dx in -BLOCK_RADIUS..BLOCK_RADIUS) {
             for (dy in -2..3) {
                 for (dz in -BLOCK_RADIUS..BLOCK_RADIUS) {
                     val pos = center.offset(dx, dy, dz)
+                    // 优化：同一 Section（16³）内的重复查询很常见。
+                    // 只在跨 Section 时确认一次区块已加载，避免每格都走一次区块查找。
+                    val sectionKey = net.minecraft.core.SectionPos.asLong(pos)
+                    if (sectionKey != lastSection) {
+                        lastSection = sectionKey
+                        lastSectionValid = level.hasChunkAt(pos)
+                        if (!lastSectionValid) sectionMisses++
+                    }
+                    reads++
+                    if (!lastSectionValid) continue
                     val state = level.getBlockState(pos)
                     if (state.isAir) continue
                     val key = ForgeRegistries.BLOCKS.getKey(state.block)
@@ -174,6 +288,9 @@ object SnapshotBuilder {
                 }
             }
         }
+        blockSampleCount = out.size
+        blockReadCount = reads
+        blockSectionMissCount = sectionMisses
         return out
     }
 }

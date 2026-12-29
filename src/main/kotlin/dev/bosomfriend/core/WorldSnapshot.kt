@@ -85,7 +85,33 @@ data class EnvironmentState(
     val difficulty: String,
     val dimension: String,
     val keepInventory: Boolean,
-    val mobGriefing: Boolean
+    val mobGriefing: Boolean,
+    /** 所在原版结构（村庄等）。没有则为空列表。**读的是原版结构数据，不是猜方块。** */
+    val structures: List<StructureInfo> = emptyList()
+)
+
+/**
+ * 一个原版结构实例（来自 `StructureManager`，不是从方块形状推断）。
+ *
+ * 为什么要这个：旧版快照只给「半径 6 格内有哪些方块」，模型看到一段木头+干草块
+ * 就可能推断成村庄。而村庄的真实边界只有原版结构数据知道。
+ */
+data class StructureInfo(
+    /** 结构注册名，如 `minecraft:village_plains`。 */
+    val id: String,
+    /** 是否为原版 `#minecraft:village` 标签成员。 */
+    val isVillage: Boolean,
+    /** 结构整体包围盒（方块坐标，含边界）。 */
+    val minX: Int,
+    val minY: Int,
+    val minZ: Int,
+    val maxX: Int,
+    val maxY: Int,
+    val maxZ: Int,
+    /** 自己是否真的站在这个结构的包围盒内。 */
+    val inside: Boolean,
+    /** 到包围盒最近边的距离（在内部为 0）。 */
+    val distanceToEdge: Int
 )
 
 data class WorldSnapshot(

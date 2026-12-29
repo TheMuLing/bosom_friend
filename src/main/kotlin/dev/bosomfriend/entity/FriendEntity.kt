@@ -132,11 +132,23 @@ class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob
             val snapStartNs = System.nanoTime()
             lastSnapshot = SnapshotBuilder.build(this)
             snapshotCostNs = System.nanoTime() - snapStartNs
+            val structures = lastSnapshot?.environment?.structures ?: emptyList()
             dev.bosomfriend.Log.debug(
                 "snapshot tick=$worldTick nearby=${lastSnapshot?.nearby?.size ?: 0} " +
-                        "blocks=${lastSnapshot?.blocksAround?.size ?: 0} " +
+                        "blocks=${SnapshotBuilder.blockSampleCount}/${SnapshotBuilder.blockReadCount} " +
+                        "sectionMiss=${SnapshotBuilder.blockSectionMissCount} " +
+                        "structs=${structures.size} " +
                         "costUs=${snapshotCostNs / 1000}"
             )
+            // 结构信息很关键（决定模型是否认为自己在村庄），所以用 action 级别留痕一次
+            if (structures.isNotEmpty()) {
+                val v = structures.firstOrNull { it.isVillage }
+                dev.bosomfriend.Log.action(
+                    "snapshot: structures=${structures.map { it.id }} " +
+                            "village=" + (v?.let { "${it.id} inside=${it.inside} edge=${it.distanceToEdge}" }
+                        ?: "none")
+                )
+            }
         }
 
         // 6. 性能自检：记录本 tick 总耗时，供游戏内排查

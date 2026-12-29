@@ -49,7 +49,17 @@ fun main(args: Array<String>) {
             difficulty = "NORMAL",
             dimension = "minecraft:overworld",
             keepInventory = false,
-            mobGriefing = true
+            mobGriefing = true,
+            structures = listOf(
+                dev.bosomfriend.core.StructureInfo(
+                    id = "minecraft:village_plains",
+                    isVillage = true,
+                    minX = -120, minY = 60, minZ = -80,
+                    maxX = -40, maxY = 80, maxZ = 20,
+                    inside = true,
+                    distanceToEdge = 35
+                )
+            )
         )
     )
 

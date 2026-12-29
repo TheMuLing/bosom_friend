@@ -92,6 +92,23 @@ internal object WorldSnapshotJson {
         addProperty("dimension", e.dimension)
         addProperty("keepInventory", e.keepInventory)
         addProperty("mobGriefing", e.mobGriefing)
+        // 原版结构数据：模型据此知道「自己是否真的在村庄里、村庄范围多大」
+        add("structures", array(e.structures.map { structure(it) }))
+    }
+
+    private fun structure(s: StructureInfo): JsonObject = JsonObject().apply {
+        addProperty("id", s.id)
+        addProperty("isVillage", s.isVillage)
+        addProperty("inside", s.inside)
+        addProperty("distanceToEdge", s.distanceToEdge)
+        add("bounds", JsonObject().apply {
+            addProperty("minX", s.minX)
+            addProperty("minY", s.minY)
+            addProperty("minZ", s.minZ)
+            addProperty("maxX", s.maxX)
+            addProperty("maxY", s.maxY)
+            addProperty("maxZ", s.maxZ)
+        })
     }
 
     private fun vec(v: Vec3): JsonObject = JsonObject().apply {

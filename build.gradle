@@ -205,3 +205,14 @@ tasks.register('probePerf', JavaExec) {
 }
 
 
+
+// 离线探针：gradle probeStructure —— 结构字段是否真的进了模型输入
+tasks.register('probeStructure', JavaExec) {
+    group = 'verification'
+    description = 'Verify vanilla structure data reaches the model snapshot'
+    def probeStdlib = configurations.detachedConfiguration(
+            dependencies.create('org.jetbrains.kotlin:kotlin-stdlib:1.8.10'))
+    probeStdlib.transitive = true
+    classpath = sourceSets.main.runtimeClasspath + probeStdlib
+    mainClass = 'dev.bosomfriend.perf.StructureProbeKt'
+}
