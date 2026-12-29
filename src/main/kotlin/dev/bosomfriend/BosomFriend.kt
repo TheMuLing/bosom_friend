@@ -26,6 +26,12 @@ class BosomFriend {
         BosomFriendClient.registerClient(bus)
         // 自定义命令选择器 @friend —— 必须在命令树构建前注册
         dev.bosomfriend.command.FriendSelector.register()
+        // LLM 网关配置：config/bosom_friend-common.toml
+        net.minecraftforge.fml.ModLoadingContext.get().registerConfig(
+            net.minecraftforge.fml.config.ModConfig.Type.COMMON,
+            dev.bosomfriend.think.ThinkConfig.SPEC
+        )
+        LOGGER.info("[bosom_friend] think config registered")
     }
 
     companion object {

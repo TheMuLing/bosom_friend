@@ -22,12 +22,31 @@ object Log {
     private var writer: BufferedWriter? = null
     private var filePath: Path? = null
 
+    /**
+     * 默认输出位置：Forge 的 config 目录 `config/bosom_friend/actions.log`。
+     * 惰性初始化，避免类加载时触发 Forge 路径解析。
+     * 离线探针里 Forge 路径不可用，则退回 `build/bosom_friend/actions.log`，不抛异常。
+     */
+    @Synchronized
+    private fun ensureInit() {
+        if (writer != null) return
+        val target: Path = try {
+            net.minecraftforge.fml.loading.FMLPaths.CONFIGDIR.get()
+                .resolve("bosom_friend")
+                .resolve("actions.log")
+        } catch (t: Throwable) {
+            Path.of("build", "bosom_friend", "actions.log")
+        }
+        init(target)
+    }
+
     /** 显式指定输出文件（默认 `config/bosom_friend/actions.log`）。 */
     @Synchronized
     fun init(path: Path) {
         if (filePath == path && writer != null) return
         runCatching {
-            Files.createDirectories(path.parent)
+            path.parent?.let { Files.createDirectories(it) }
+            writer?.close()
             writer = Files.newBufferedWriter(
                 path,
                 StandardCharsets.UTF_8,
@@ -35,6 +54,11 @@ object Log {
                 StandardOpenOption.APPEND
             )
             filePath = path
+        }.onFailure {
+            // 日志写不了绝不能影响游戏逻辑，但要在控制台留一句原因
+            BosomFriend.LOGGER.warn(
+                "[bosom_friend] log file unavailable: ${it.javaClass.simpleName} ${it.message}"
+            )
         }
     }
 
@@ -58,10 +82,15 @@ object Log {
     /** 决策生命周期专用标签，方便 grep。 */
     fun decision(stage: String, detail: String) = write("decision $stage $detail")
 
+    /** 当前日志文件路径（便于排查时告知用户去哪看）。 */
+    @Synchronized
+    fun currentPath(): Path? = filePath
+
     private fun write(message: String) {
         val line = "[${LocalTime.now().format(TIME)}] $message"
         // 控制台始终打，文件按配置写
         BosomFriend.LOGGER.info(line)
+        ensureInit()
         val w = writer ?: return
         runCatching {
             w.write(line)

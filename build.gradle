@@ -156,3 +156,25 @@ tasks.register('probeWhisperRemove', JavaExec) {
     classpath = sourceSets.main.runtimeClasspath + probeStdlib
     mainClass = 'dev.bosomfriend.tools.WhisperRemoveProbeKt'
 }
+
+// 离线探针：gradle probeChat —— 真实 schema + 真实快照裁剪，端到端 tool calling
+tasks.register('probeChat', JavaExec) {
+    group = 'verification'
+    description = 'End-to-end chat probe: real tool schemas and snapshot compaction against the gateway'
+    def probeStdlib = configurations.detachedConfiguration(
+            dependencies.create('org.jetbrains.kotlin:kotlin-stdlib:1.8.10'))
+    probeStdlib.transitive = true
+    classpath = sourceSets.main.runtimeClasspath + probeStdlib
+    mainClass = 'dev.bosomfriend.think.ChatServiceProbeKt'
+}
+
+// 离线探针：gradle probeChinese —— 中文往返（玩家中文 + 保底名弗兰德）
+tasks.register('probeChinese', JavaExec) {
+    group = 'verification'
+    description = 'Verify CJK text survives the request/response round-trip'
+    def probeStdlib = configurations.detachedConfiguration(
+            dependencies.create('org.jetbrains.kotlin:kotlin-stdlib:1.8.10'))
+    probeStdlib.transitive = true
+    classpath = sourceSets.main.runtimeClasspath + probeStdlib
+    mainClass = 'dev.bosomfriend.think.ChineseProbeKt'
+}

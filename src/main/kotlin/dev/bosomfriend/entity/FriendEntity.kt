@@ -85,13 +85,41 @@ class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob
         // 全局时钟由 ServerEvents 在 ServerTickEvent 推进，实体不重复自增
         val worldTick = TickClock.now
 
-        // 1. 消费一条可执行决策（只在这里验证版本，不再校验内容）
+        // 1. 接收后台 LLM 已完成的决策（线程安全队列），并交给主线程消费队列
+        val arrived = dev.bosomfriend.think.ChatService.drainDecisions(uuid.toString())
+        if (arrived.isNotEmpty()) {
+            dev.bosomfriend.Log.action("tick: drained ${arrived.size} decision(s) from think layer")
+            for (d in arrived) commandQueue.offer(d)
+        }
+
+        // 2. 私聊收件箱：把玩家消息转交给审慎层（联网在后台，不阻塞 tick）
+        val whispers = drainWhispers()
+        if (whispers.isNotEmpty()) {
+            dev.bosomfriend.Log.action("tick: ${whispers.size} whisper(s) to process")
+            val serverLevel = level as? ServerLevel
+            for (w in whispers) {
+                val player = serverLevel?.server?.playerList?.getPlayerByName(w.sender)
+                if (player == null) {
+                    dev.bosomfriend.Log.action("tick: whisper from offline player ${w.sender}, dropped")
+                    continue
+                }
+                dev.bosomfriend.think.ChatService.onWhisper(this, player, w.text)
+            }
+        }
+
+        // 3. 消费一条可执行决策（只在这里验证版本，不再校验内容）
         val next = commandQueue.poll(worldTick)
         if (next != null) {
             executeDecision(next)
         }
 
-        // 2. 按间隔读世界，生成快照（没有语义加工）
+        // 4. 回执发送（台词在主线程发出，避免后台线程碰聊天组件）
+        dev.bosomfriend.think.ChatService.currentFriendName = identityName
+        (level as? ServerLevel)?.let {
+            dev.bosomfriend.think.ChatService.deliverReplies(it)
+        }
+
+        // 5. 按间隔读世界，生成快照（没有语义加工）
         if (++ticksSinceSnapshot >= SNAPSHOT_INTERVAL) {
             ticksSinceSnapshot = 0
             lastSnapshot = SnapshotBuilder.build(this)
