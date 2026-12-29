@@ -1,5 +1,8 @@
 modLoader="kotlinforforge"
-loaderVersion="[43,)"
+# loaderVersion 是 **Kotlin For Forge 语言提供器的版本**，不是 Forge 版本。
+# 官方 README（3.x 分支）写的是 loaderVersion="[3,)"；本机装的是 3.12.0。
+# 之前写成 [43,) 是把 Forge 43.x 当成 KFF 版本，导致启动即崩溃。
+loaderVersion="[3,)"
 license="Apache-2.0 + additional terms (see LICENSE-EXCEPTIONS.md)"
 issueTrackerURL="https://github.com/TheMuLing/bosom_friend/issues"
 
