@@ -24,6 +24,8 @@ class BosomFriend {
             event.put(ModEntities.FRIEND.get(), FriendEntity.createAttributes().build())
         }
         BosomFriendClient.registerClient(bus)
+        // 自定义命令选择器 @friend —— 必须在命令树构建前注册
+        dev.bosomfriend.command.FriendSelector.register()
     }
 
     companion object {

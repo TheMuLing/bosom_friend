@@ -47,6 +47,32 @@ class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob
 
     private var ticksSinceSnapshot = 0
 
+    /**
+     * 玩家私聊收件箱。聊天入口**只有聊天框**（含 `/w`），不提供右键/GUI。
+     * 主线程只负责入队与留痕；真正的理解由后台 LLM 层消费，不阻塞 tick。
+     */
+    private val whisperInbox = java.util.concurrent.ConcurrentLinkedQueue<Whisper>()
+
+    data class Whisper(val sender: String, val text: String, val atTick: Long)
+
+    /** 由命令层调用：玩家通过聊天框（`/w <名字> <内容>`）发给挚友。 */
+    fun receiveWhisper(sender: String, text: String) {
+        whisperInbox.add(Whisper(sender, text, TickClock.now))
+        dev.bosomfriend.Log.action(
+            "whisper in <- $sender: $text  (inbox=${whisperInbox.size})"
+        )
+    }
+
+    /** 取走待处理的私聊（后台层消费；主线程不解释语义）。 */
+    fun drainWhispers(): List<Whisper> {
+        val out = ArrayList<Whisper>(whisperInbox.size)
+        while (true) {
+            val w = whisperInbox.poll() ?: break
+            out.add(w)
+        }
+        return out
+    }
+
     /** 决策 → 命令展开 + 主线程执行。 */
     val executor: dev.bosomfriend.act.CommandExecutor by lazy {
         dev.bosomfriend.act.CommandExecutor(this)

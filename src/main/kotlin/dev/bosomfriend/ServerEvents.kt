@@ -27,6 +27,14 @@ object ServerEvents {
         BosomFriend.LOGGER.info("[bosom_friend] server started")
     }
 
+    /** 命令树构建：注册/接管聊天入口命令。 */
+    @JvmStatic
+    @SubscribeEvent
+    fun onRegisterCommands(event: net.minecraftforge.event.RegisterCommandsEvent) {
+        Log.action("register commands: installing /w takeover")
+        dev.bosomfriend.command.WhisperCommand.register(event)
+    }
+
     @JvmStatic
     @SubscribeEvent
     fun onServerTick(event: TickEvent.ServerTickEvent) {

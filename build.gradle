@@ -101,3 +101,58 @@ tasks.register('probeAct', JavaExec) {
     classpath = sourceSets.main.runtimeClasspath + probeStdlib
     mainClass = 'dev.bosomfriend.act.ActProbeKt'
 }
+
+// 离线探针：gradle probeSelectorApi —— 反射列出 EntitySelectorParser 的真实可调 API
+tasks.register('probeSelectorApi', JavaExec) {
+    group = 'verification'
+    description = 'List EntitySelectorParser public API as seen by the compiler'
+    def probeStdlib = configurations.detachedConfiguration(
+            dependencies.create('org.jetbrains.kotlin:kotlin-stdlib:1.8.10'))
+    probeStdlib.transitive = true
+    classpath = sourceSets.main.runtimeClasspath + probeStdlib
+    mainClass = 'dev.bosomfriend.tools.SelectorApiProbeKt'
+}
+
+// 离线探针：gradle probeSelector —— 验证 @friend 是否被 Forge 选择器注册表识别
+tasks.register('probeSelector', JavaExec) {
+    group = 'verification'
+    description = 'Verify the custom @friend entity selector parses after registration'
+    def probeStdlib = configurations.detachedConfiguration(
+            dependencies.create('org.jetbrains.kotlin:kotlin-stdlib:1.8.10'))
+    probeStdlib.transitive = true
+    classpath = sourceSets.main.runtimeClasspath + probeStdlib
+    mainClass = 'dev.bosomfriend.tools.SelectorProbeKt'
+}
+
+// 离线探针：gradle probeWhisper —— 验证 /w 节点能否原地扩展
+tasks.register('probeWhisper', JavaExec) {
+    group = 'verification'
+    description = 'Check whether Brigadier merges new children onto the vanilla /w redirect literal'
+    def probeStdlib = configurations.detachedConfiguration(
+            dependencies.create('org.jetbrains.kotlin:kotlin-stdlib:1.8.10'))
+    probeStdlib.transitive = true
+    classpath = sourceSets.main.runtimeClasspath + probeStdlib
+    mainClass = 'dev.bosomfriend.tools.WhisperProbeKt'
+}
+
+// 离线探针：gradle probeWhisperResolve —— /w 上 redirect 与 children 谁优先
+tasks.register('probeWhisperResolve', JavaExec) {
+    group = 'verification'
+    description = 'Determine whether Brigadier prefers redirect or children on the same literal'
+    def probeStdlib = configurations.detachedConfiguration(
+            dependencies.create('org.jetbrains.kotlin:kotlin-stdlib:1.8.10'))
+    probeStdlib.transitive = true
+    classpath = sourceSets.main.runtimeClasspath + probeStdlib
+    mainClass = 'dev.bosomfriend.tools.WhisperResolveProbeKt'
+}
+
+// 离线探针：gradle probeWhisperRemove —— 移除并重建 /w 节点
+tasks.register('probeWhisperRemove', JavaExec) {
+    group = 'verification'
+    description = 'Verify vanilla /w node can be removed and replaced'
+    def probeStdlib = configurations.detachedConfiguration(
+            dependencies.create('org.jetbrains.kotlin:kotlin-stdlib:1.8.10'))
+    probeStdlib.transitive = true
+    classpath = sourceSets.main.runtimeClasspath + probeStdlib
+    mainClass = 'dev.bosomfriend.tools.WhisperRemoveProbeKt'
+}
