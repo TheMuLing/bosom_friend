@@ -1,19 +1,28 @@
 package dev.bosomfriend
 
 import com.mojang.logging.LogUtils
+import dev.bosomfriend.entity.FriendEntity
+import dev.bosomfriend.registry.ModEntities
+import net.minecraftforge.event.entity.EntityAttributeCreationEvent
 import net.minecraftforge.fml.common.Mod
+import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext
 import org.slf4j.Logger
 
 /**
  * 挚友 · bosom_friend
  *
- * 阶段 0：仅注册 mod 本体与 HDR 骨架。
- * 实体注册、渲染、tick 调度按 docs/00-architecture.md 的模块顺序逐步接入。
+ * 阶段 1：实体注册 + 属性 + HDR 骨架。
  */
 @Mod(BosomFriend.MOD_ID)
 class BosomFriend {
+
     init {
-        LOGGER.info("[bosom_friend] loaded (skeleton)")
+        LOGGER.info("[bosom_friend] loaded")
+        val bus = FMLJavaModLoadingContext.get().modEventBus
+        ModEntities.ENTITIES.register(bus)
+        bus.addListener<EntityAttributeCreationEvent> { event ->
+            event.put(ModEntities.FRIEND.get(), FriendEntity.createAttributes().build())
+        }
     }
 
     companion object {

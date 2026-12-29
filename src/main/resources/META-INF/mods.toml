@@ -1,26 +1,26 @@
 modLoader="kotlinforforge"
-loaderVersion="${loader_version_range}"
-license="${mod_license}"
+loaderVersion="[43,)"
+license="Apache-2.0 + additional terms (see LICENSE-EXCEPTIONS.md)"
 issueTrackerURL="https://github.com/TheMuLing/bosom_friend/issues"
 
 [[mods]]
-modId="${mod_id}"
-version="${mod_version}"
-displayName="${mod_name}"
-authors="${mod_authors}"
-description='''${mod_description}'''
+modId="bosom_friend"
+version="0.0.1"
+displayName="bosom_friend"
+authors="TheMuLing"
+description='''Autonomous companion entity driven by an LLM over an HDR architecture.'''
 
 [[dependencies.bosom_friend]]
 modId="forge"
 mandatory=true
-versionRange="${forge_version_range}"
+versionRange="[43,)"
 ordering="NONE"
 side="BOTH"
 
 [[dependencies.bosom_friend]]
 modId="minecraft"
 mandatory=true
-versionRange="${minecraft_version_range}"
+versionRange="[1.19.2,1.20)"
 ordering="NONE"
 side="BOTH"
 

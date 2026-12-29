@@ -1,0 +1,128 @@
+package dev.bosomfriend.entity
+
+import dev.bosomfriend.core.CommandQueue
+import dev.bosomfriend.core.Decision
+import dev.bosomfriend.core.TickClock
+import dev.bosomfriend.core.WorldSnapshot
+import dev.bosomfriend.identity.IdentityResolver
+import dev.bosomfriend.sense.SnapshotBuilder
+import net.minecraft.nbt.CompoundTag
+import net.minecraft.network.chat.Component
+import net.minecraft.server.level.ServerLevel
+import net.minecraft.world.entity.EntityType
+import net.minecraft.world.entity.PathfinderMob
+import net.minecraft.world.entity.ai.attributes.AttributeSupplier
+import net.minecraft.world.entity.ai.attributes.Attributes
+import net.minecraft.world.level.Level
+
+/**
+ * 挚友实体骨架（Sense / Act 的宿主）。
+ *
+ * tick 顺序：
+ *   1. super.tick()（原版移动/碰撞）
+ *   2. 主线程命令队列取一条合法 Decision
+ *   3. 每隔 SNAPSHOT_INTERVAL 构建快照
+ *
+ * **tick 内不做 LLM 调用**，也不做语义判断。快照只读、命令只执行。
+ */
+class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob(type, level) {
+
+    /** 该实体当前的身份（名字）。服务端构建快照时填充，不持久化皮肤（皮肤走缓存）。 */
+    var identityName: String = IdentityResolver.FALLBACK_NAME
+        private set
+
+    /** 是否已经解析过身份：同一世界只解析一次。 */
+    private var identityResolved: Boolean = false
+
+    /** 命令队列：决策超过 40 tick（2 秒）即过期。 */
+    val commandQueue: CommandQueue = CommandQueue(
+        maxAgeTicks = 40L,
+        capacity = 8,
+        onRejected = ::onDecisionRejected
+    )
+
+    /** 最近一次构建的快照，仅供 Sense 使用。 */
+    var lastSnapshot: WorldSnapshot? = null
+        private set
+
+    private var ticksSinceSnapshot = 0
+
+    override fun tick() {
+        super.tick()
+        if (level.isClientSide) return
+
+        TickClock.tick()
+        val worldTick = TickClock.now
+
+        // 1. 消费一条可执行决策（只在这里验证版本，不再校验内容）
+        val next = commandQueue.poll(worldTick)
+        if (next != null) {
+            executeDecision(next)
+        }
+
+        // 2. 按间隔读世界，生成快照（没有语义加工）
+        if (++ticksSinceSnapshot >= SNAPSHOT_INTERVAL) {
+            ticksSinceSnapshot = 0
+            lastSnapshot = SnapshotBuilder.build(this)
+        }
+    }
+
+    private fun executeDecision(decision: Decision) {
+        // 执行层尚未接入，这里只记录到达主线程的事实，便于后续排错
+        if (dev.bosomfriend.BosomFriend.LOGGER.isDebugEnabled) {
+            dev.bosomfriend.BosomFriend.LOGGER.debug(
+                "[bosom_friend] decision ${decision.decisionId} accepted at tick ${TickClock.now} " +
+                        "(baseTick=${decision.baseTick}, calls=${decision.calls.size})"
+            )
+        }
+    }
+
+    private fun onDecisionRejected(decision: Decision, reason: String) {
+        dev.bosomfriend.BosomFriend.LOGGER.debug(
+            "[bosom_friend] decision ${decision.decisionId} rejected: $reason"
+        )
+    }
+
+    // ------------------------------------------------------------------ NBT
+
+    override fun addAdditionalSaveData(tag: CompoundTag) {
+        super.addAdditionalSaveData(tag)
+        tag.putString("BFIdentityName", identityName)
+        tag.putBoolean("BFIdentityResolved", identityResolved)
+    }
+
+    override fun readAdditionalSaveData(tag: CompoundTag) {
+        super.readAdditionalSaveData(tag)
+        if (tag.contains("BFIdentityName")) identityName = tag.getString("BFIdentityName")
+        if (tag.contains("BFIdentityResolved")) identityResolved = tag.getBoolean("BFIdentityResolved")
+        refreshDisplayName()
+    }
+
+    fun assignIdentity(name: String) {
+        identityName = name
+        identityResolved = true
+        refreshDisplayName()
+    }
+
+    private fun refreshDisplayName() {
+        customName = Component.literal(identityName)
+        isCustomNameVisible = true
+    }
+
+    companion object {
+        const val SNAPSHOT_INTERVAL = 10
+
+        @JvmStatic
+        fun of(type: EntityType<FriendEntity>, level: Level): FriendEntity {
+            return FriendEntity(type, level)
+        }
+
+        fun createAttributes(): AttributeSupplier.Builder {
+            return net.minecraft.world.entity.Mob.createMobAttributes()
+                .add(Attributes.MAX_HEALTH, 20.0)
+                .add(Attributes.MOVEMENT_SPEED, 0.23)
+                .add(Attributes.FOLLOW_RANGE, 48.0)
+                .add(Attributes.ATTACK_DAMAGE, 3.0)
+        }
+    }
+}

@@ -62,25 +62,9 @@ jar {
     }
 }
 
-tasks.named('processResources', ProcessResources).configure {
-    var replaceProperties = [
-            minecraft_version      : '1.19.2',
-            minecraft_version_range: '[1.19.2,1.20)',
-            forge_version          : '43.5.2',
-            forge_version_range    : '[43,)',
-            loader_version_range   : '[43,)',
-            mod_id                 : 'bosom_friend',
-            mod_name               : '挚友',
-            mod_license            : 'Apache-2.0 + additional terms (see LICENSE-EXCEPTIONS.md)',
-            mod_version            : project.version,
-            mod_authors            : 'TheMuLing',
-            mod_description        : 'Autonomous companion entity driven by an LLM over an HDR architecture.'
-    ]
-    inputs.properties replaceProperties
-    filesMatching(['META-INF/mods.toml']) {
-        expand replaceProperties
-    }
-}
+// mods.toml 当前是静态文件（不带占位符），processResources 不做字符替换。
+// 只有带占位符的文件才允许走 UTF-8 expand；中文展示名一律走 assets/lang。
+
 
 // 离线探针：gradle probeIdentity —— 跑命名 + Mojang 校验，不开游戏
 tasks.register('probeIdentity', JavaExec) {
