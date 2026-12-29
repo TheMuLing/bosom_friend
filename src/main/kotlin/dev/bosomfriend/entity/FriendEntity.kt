@@ -47,6 +47,11 @@ class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob
 
     private var ticksSinceSnapshot = 0
 
+    /** 决策 → 命令展开 + 主线程执行。 */
+    val executor: dev.bosomfriend.act.CommandExecutor by lazy {
+        dev.bosomfriend.act.CommandExecutor(this)
+    }
+
     override fun tick() {
         super.tick()
         if (level.isClientSide) return
@@ -64,22 +69,29 @@ class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob
         if (++ticksSinceSnapshot >= SNAPSHOT_INTERVAL) {
             ticksSinceSnapshot = 0
             lastSnapshot = SnapshotBuilder.build(this)
-        }
-    }
-
-    private fun executeDecision(decision: Decision) {
-        // 执行层尚未接入，这里只记录到达主线程的事实，便于后续排错
-        if (dev.bosomfriend.BosomFriend.LOGGER.isDebugEnabled) {
-            dev.bosomfriend.BosomFriend.LOGGER.debug(
-                "[bosom_friend] decision ${decision.decisionId} accepted at tick ${TickClock.now} " +
-                        "(baseTick=${decision.baseTick}, calls=${decision.calls.size})"
+            dev.bosomfriend.Log.debug(
+                "snapshot tick=$worldTick nearby=${lastSnapshot?.nearby?.size ?: 0} " +
+                        "blocks=${lastSnapshot?.blocksAround?.size ?: 0} " +
+                        "owner=${lastSnapshot?.owner?.name ?: "-"}"
             )
         }
     }
 
+    private fun executeDecision(decision: Decision) {
+        dev.bosomfriend.Log.action(
+            "accept decision ${decision.decisionId} at tick ${TickClock.now} " +
+                    "(baseTick=${decision.baseTick}, calls=${decision.calls.size})"
+        )
+        val commands = executor.expand(decision)
+        for (command in commands) {
+            executor.execute(command)
+        }
+    }
+
     private fun onDecisionRejected(decision: Decision, reason: String) {
-        dev.bosomfriend.BosomFriend.LOGGER.debug(
-            "[bosom_friend] decision ${decision.decisionId} rejected: $reason"
+        dev.bosomfriend.Log.action(
+            "reject decision ${decision.decisionId} reason=$reason " +
+                    "(baseTick=${decision.baseTick}, now=${TickClock.now})"
         )
     }
 

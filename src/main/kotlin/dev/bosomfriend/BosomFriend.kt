@@ -28,5 +28,8 @@ class BosomFriend {
     companion object {
         const val MOD_ID = "bosom_friend"
         val LOGGER: Logger = LogUtils.getLogger()
+
+        /** 高频调试日志开关（快照采样、队列状态）。生产环境默认关。 */
+        const val DEBUG: Boolean = true
     }
 }
