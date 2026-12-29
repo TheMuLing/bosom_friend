@@ -56,7 +56,7 @@ class FriendEntity(type: EntityType<FriendEntity>, level: Level) : PathfinderMob
         super.tick()
         if (level.isClientSide) return
 
-        TickClock.tick()
+        // 全局时钟由 ServerEvents 在 ServerTickEvent 推进，实体不重复自增
         val worldTick = TickClock.now
 
         // 1. 消费一条可执行决策（只在这里验证版本，不再校验内容）
