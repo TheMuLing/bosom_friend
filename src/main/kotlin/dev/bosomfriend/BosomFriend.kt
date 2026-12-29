@@ -5,8 +5,8 @@ import dev.bosomfriend.entity.FriendEntity
 import dev.bosomfriend.registry.ModEntities
 import net.minecraftforge.event.entity.EntityAttributeCreationEvent
 import net.minecraftforge.fml.common.Mod
-import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext
 import org.slf4j.Logger
+import thedarkcolour.kotlinforforge.forge.MOD_BUS
 
 /**
  * 挚友 · bosom_friend
@@ -18,7 +18,9 @@ class BosomFriend {
 
     init {
         LOGGER.info("[bosom_friend] loaded (stage 2: entity + renderer)")
-        val bus = FMLJavaModLoadingContext.get().modEventBus
+        // KFF 官方示例用 MOD_BUS（KFF 提供的 mod 事件总线）。
+        // 用 FMLJavaModLoadingContext.get() 会 ClassCastException（已实测）。
+        val bus = MOD_BUS
         ModEntities.ENTITIES.register(bus)
         bus.addListener<EntityAttributeCreationEvent> { event ->
             event.put(ModEntities.FRIEND.get(), FriendEntity.createAttributes().build())

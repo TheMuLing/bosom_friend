@@ -36,6 +36,9 @@ dependencies {
     minecraft 'net.minecraftforge:forge:1.19.2-43.5.2'
     // Kotlin 运行时由 KotlinForForge 在游戏内提供，不打包进本模组
     compileOnly 'org.jetbrains.kotlin:kotlin-stdlib:1.8.10'
+    // KFF 语言适配层：MOD_BUS / MOD_CONTEXT。
+    // 官方示例用 implementation（不是 compileOnly），否则 kfflib 的类对 Kotlin 编译器不可见。
+    implementation 'thedarkcolour:kotlinforforge:3.12.0'
 }
 
 kotlin {
@@ -200,3 +203,5 @@ tasks.register('probePerf', JavaExec) {
     classpath = sourceSets.main.runtimeClasspath + probeStdlib
     mainClass = 'dev.bosomfriend.perf.PerfProbeKt'
 }
+
+
