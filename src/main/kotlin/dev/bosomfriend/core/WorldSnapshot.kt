@@ -1,0 +1,105 @@
+package dev.bosomfriend.core
+
+import com.google.gson.JsonElement
+
+/**
+ * 世界快照的不可变数据契约。
+ *
+ * 规则（见 docs/00-architecture.md）：
+ * - 只在服务端主线程构建；
+ * - **只含原始字段**，不做任何语义解释（不写“这怪很危险”“这块能走”）；
+ * - 构建后不可变，可安全跨线程传给 LLM 线程。
+ */
+
+data class Vec3(val x: Double, val y: Double, val z: Double) {
+    fun distanceTo(other: Vec3): Double {
+        val dx = x - other.x
+        val dy = y - other.y
+        val dz = z - other.z
+        return kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+    }
+}
+
+/** 背包/容器中的一格，原样。 */
+data class ItemSlot(
+    val slot: Int,
+    val itemId: String?,
+    val count: Int,
+    val damage: Int,
+    val maxDamage: Int,
+    val displayName: String?,
+    val nbt: String?
+)
+
+data class EffectState(
+    val id: String,
+    val amplifier: Int,
+    val durationTicks: Int,
+    val visible: Boolean,
+    val ambient: Boolean
+)
+
+/** 实体的布尔/枚举状态，原样暴露，不转述。 */
+data class EntityFlags(
+    val alive: Boolean,
+    val onGround: Boolean,
+    val inWater: Boolean,
+    val invisible: Boolean,
+    val invulnerable: Boolean,
+    val spectator: Boolean,
+    val creative: Boolean,
+    val sleeping: Boolean,
+    val passenger: Boolean,
+    val vehicle: String?,
+    val pose: String
+)
+
+data class EntityState(
+    val uuid: String,
+    val type: String,
+    val name: String,
+    val pos: Vec3,
+    val velocity: Vec3,
+    val health: Float,
+    val maxHealth: Float,
+    val armorValue: Int,
+    val effects: List<EffectState>,
+    val mainHand: ItemSlot?,
+    val offHand: ItemSlot?,
+    val armorItems: Map<String, ItemSlot>,
+    val flags: EntityFlags,
+    /** 与查询者的直线距离，仅作为排序依据，不含判断。 */
+    val distance: Double = 0.0
+)
+
+data class BlockSample(
+    val pos: Vec3,
+    val blockId: String,
+    val stateProperties: Map<String, String>
+)
+
+data class EnvironmentState(
+    val dayTime: Long,
+    val raining: Boolean,
+    val thundering: Boolean,
+    val difficulty: String,
+    val dimension: String,
+    val keepInventory: Boolean,
+    val mobGriefing: Boolean
+)
+
+data class WorldSnapshot(
+    /** 决策版本号：快照产生时的世界 tick。 */
+    val worldTick: Long,
+    val dim: String,
+    val self: EntityState,
+    val inventory: List<ItemSlot>,
+    val effects: List<EffectState>,
+    val nearby: List<EntityState>,
+    val owner: EntityState?,
+    val blocksAround: List<BlockSample>,
+    val environment: EnvironmentState
+) {
+    /** 模型侧可读的紧凑 JSON，不含任何自然语言加工。 */
+    fun toPromptJson(): JsonElement = WorldSnapshotJson.encode(this)
+}

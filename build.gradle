@@ -1,0 +1,97 @@
+plugins {
+    id 'net.minecraftforge.gradle' version '[5.1,6.0)'
+    id 'org.jetbrains.kotlin.jvm' version '1.8.10'
+}
+
+version = '0.0.1'
+group = 'dev.bosomfriend'
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(17)
+}
+
+minecraft {
+    mappings channel: 'official', version: '1.19.2'
+    runs {
+        client {
+            workingDirectory project.file('run')
+            property 'forge.logging.markers', 'REGISTRIES'
+            property 'forge.logging.console.level', 'debug'
+            mods { bosom_friend { source sourceSets.main } }
+        }
+        server {
+            workingDirectory project.file('run')
+            mods { bosom_friend { source sourceSets.main } }
+        }
+    }
+}
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://api.modrinth.com/maven' }
+    maven { url = 'https://thedarkcolour.github.io/KotlinForForge/' }
+}
+
+dependencies {
+    minecraft 'net.minecraftforge:forge:1.19.2-43.5.2'
+    // Kotlin 运行时由 KotlinForForge 在游戏内提供，不打包进本模组
+    compileOnly 'org.jetbrains.kotlin:kotlin-stdlib:1.8.10'
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
+    kotlinOptions {
+        jvmTarget = '17'
+        freeCompilerArgs += ['-Xjvm-default=all']
+    }
+}
+
+jar {
+    manifest {
+        attributes([
+                'Specification-Title'     : 'bosom_friend',
+                'Specification-Vendor'    : 'TheMuLing',
+                'Specification-Version'   : '1',
+                'Implementation-Title'    : project.name,
+                'Implementation-Version'  : project.version,
+                'Implementation-Vendor'   : 'TheMuLing'
+        ])
+    }
+}
+
+tasks.named('processResources', ProcessResources).configure {
+    var replaceProperties = [
+            minecraft_version      : '1.19.2',
+            minecraft_version_range: '[1.19.2,1.20)',
+            forge_version          : '43.5.2',
+            forge_version_range    : '[43,)',
+            loader_version_range   : '[43,)',
+            mod_id                 : 'bosom_friend',
+            mod_name               : '挚友',
+            mod_license            : 'Apache-2.0 + additional terms (see LICENSE-EXCEPTIONS.md)',
+            mod_version            : project.version,
+            mod_authors            : 'TheMuLing',
+            mod_description        : 'Autonomous companion entity driven by an LLM over an HDR architecture.'
+    ]
+    inputs.properties replaceProperties
+    filesMatching(['META-INF/mods.toml']) {
+        expand replaceProperties
+    }
+}
+
+// 离线探针：gradle probeIdentity —— 跑命名 + Mojang 校验，不开游戏
+tasks.register('probeIdentity', JavaExec) {
+    group = 'verification'
+    description = 'Resolve a generated name against Mojang without launching Minecraft'
+    // kotlin-stdlib 在模组里是 compileOnly（运行时由 KotlinForForge 提供），
+    // 这个本地探针必须显式带上，否则启动就 NoClassDefFoundError。
+    def probeStdlib = configurations.detachedConfiguration(
+            dependencies.create('org.jetbrains.kotlin:kotlin-stdlib:1.8.10'))
+    probeStdlib.transitive = true
+    classpath = sourceSets.main.runtimeClasspath + probeStdlib
+    mainClass = 'dev.bosomfriend.tools.IdentityProbeKt'
+    args = [layout.buildDirectory.dir('probe').get().asFile.absolutePath]
+}
